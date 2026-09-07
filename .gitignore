@@ -31,3 +31,7 @@ Thumbs.db
 
 # Temp
 *.tmp
+docs-wise-api/
+
+# Local test venv
+.venv-test/

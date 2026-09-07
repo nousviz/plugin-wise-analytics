@@ -1,0 +1,160 @@
+# dashboards/activity.yaml — Activity tab for the Wise plugin.
+#
+# The transaction browser. Declarative `table` panels are read-only (no
+# sort, no filter, no search — G-17), so this tab is deliberately built as
+# a set of pre-cut views rather than one big grid. An interactive grid is a
+# custom-widget job and is scoped for a later version.
+#
+# Reference: docs/04-dashboards-declarative.md
+
+title: Activity
+db_engine: postgres
+refresh_seconds: 120
+
+panels:
+
+  - id: money_in_30d
+    type: stat
+    label: Incoming transactions (30d)
+    query: >
+      SELECT count(*)::bigint AS value
+      FROM wise_activities
+      WHERE direction = 'IN'
+        AND created_on >= now() - interval '30 days'
+    fallback_empty: true
+
+  - id: money_out_30d
+    type: stat
+    label: Outgoing transactions (30d)
+    query: >
+      SELECT count(*)::bigint AS value
+      FROM wise_activities
+      WHERE direction = 'OUT'
+        AND created_on >= now() - interval '30 days'
+    fallback_empty: true
+
+  - id: in_progress
+    type: stat
+    label: In progress
+    query: >
+      SELECT count(*)::bigint AS value
+      FROM wise_activities
+      WHERE status = 'IN_PROGRESS'
+    fallback_empty: true
+
+  - id: needs_attention
+    type: stat
+    label: Needs attention
+    query: >
+      SELECT count(*)::bigint AS value
+      FROM wise_activities
+      WHERE status = 'REQUIRES_ATTENTION'
+    fallback_empty: true
+
+
+  # ── Mix by type ───────────────────────────────────────────────────────────
+
+  - id: activity_by_type
+    type: bar_chart
+    label: Transactions by type (last 90 days)
+    query: >
+      SELECT
+        COALESCE(NULLIF(type, ''), '(unknown)') AS x,
+        count(*) AS y
+      FROM wise_activities
+      WHERE created_on >= now() - interval '90 days'
+      GROUP BY 1
+      ORDER BY y DESC
+      LIMIT 15
+    x_key: x
+    y_key: y
+    x_label: Type
+    y_label: Transactions
+    fallback_empty: true
+
+
+  # ── Anything Wise flagged ─────────────────────────────────────────────────
+  # Listed above the general feed on purpose: a transfer that needs
+  # attention is the one row on this page worth acting on.
+
+  - id: attention_needed
+    type: table
+    label: Needs attention
+    query: >
+      SELECT
+        to_char(created_on AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS when_utc,
+        COALESCE(title, '—') AS description,
+        COALESCE(type, '—') AS type,
+        COALESCE(primary_amount_raw, '—') AS amount
+      FROM wise_activities
+      WHERE status IN ('REQUIRES_ATTENTION', 'IN_PROGRESS')
+      ORDER BY created_on DESC NULLS LAST
+      LIMIT 25
+    columns:
+      - { key: when_utc,    label: When (UTC) }
+      - { key: description, label: Description }
+      - { key: type,        label: Type }
+      - { key: amount,      label: Amount }
+    fallback_empty: true
+
+
+  # ── The feed ──────────────────────────────────────────────────────────────
+  # primary_amount_raw is Wise's own display string, which already carries
+  # the currency and sign — the right thing to show a human. The parsed
+  # numeric columns exist for the charts, not for this table.
+
+  - id: recent_activity
+    type: table
+    label: Recent transactions
+    query: >
+      SELECT
+        to_char(created_on AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS when_utc,
+        COALESCE(title, '—') AS description,
+        COALESCE(type, '—') AS type,
+        COALESCE(primary_amount_raw, '—') AS amount,
+        COALESCE(secondary_amount_raw, '') AS converted,
+        COALESCE(status, '—') AS status
+      FROM wise_activities
+      ORDER BY created_on DESC NULLS LAST
+      LIMIT 100
+    columns:
+      - { key: when_utc,    label: When (UTC) }
+      - { key: description, label: Description }
+      - { key: type,        label: Type }
+      - { key: amount,      label: Amount }
+      - { key: converted,   label: Converted }
+      - { key: status,      label: Status }
+    fallback_empty: true
+
+
+  # ── Statement lines ───────────────────────────────────────────────────────
+  # Populated only where Wise permits API statement access. When SCA blocks
+  # it, the Overview tab's "Balance statement access" panel says so — this
+  # panel's empty state is explained there rather than repeated here.
+
+  - id: statement_lines
+    type: table
+    label: Statement lines (accounting detail)
+    query: >
+      SELECT
+        to_char(line_date AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS line_day,
+        currency,
+        COALESCE(line_type, '—') AS type,
+        ROUND(amount_value, 2) AS amount,
+        ROUND(fee_value, 2) AS fee,
+        ROUND(running_balance_value, 2) AS running_balance,
+        COALESCE(description, merchant_name, '—') AS description,
+        COALESCE(payment_reference, '') AS reference
+      FROM wise_statement_lines
+      ORDER BY line_date DESC NULLS LAST
+      LIMIT 100
+    columns:
+      - { key: line_day,        label: Date }
+      - { key: currency,        label: Currency }
+      - { key: type,            label: Type }
+      - { key: amount,          label: Amount,  type: number }
+      - { key: fee,             label: Fee,     type: number }
+      - { key: running_balance, label: Balance, type: number }
+      - { key: description,     label: Description }
+      - { key: reference,       label: Reference }
+    fallback_empty: true

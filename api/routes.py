@@ -1,16 +1,15 @@
 """
-api/routes.py — HTTP routes for wise.
+api/routes.py — HTTP routes for the Wise plugin.
 
-Routes are mounted at /api/plugins/<slug>/* by the plugin loader. The
-file MUST export a `router` variable (a FastAPI APIRouter).
+Mounted at /api/plugins/wise/* by the plugin loader. This file must export
+a `router` variable.
 
-Patterns demonstrated here:
-- DictCursor used correctly: DictCursor(conn.cursor()), NOT
-  conn.cursor(cursor_factory=DictCursor). See appendix-gotchas.md G-2.
-- Action handlers that write job_runs rows so the setup-checklist
-  predicates flip. See docs/06-sync-and-jobs.md.
-- Parameterised queries always — never f-strings, never .format().
-- Structured logging via log_event for failures.
+Every data route carries `Depends(_require_analyst)`. The middleware is the
+primary gate, but this is a financial dataset — balances, counterparties and
+transaction references — so it gets belt-and-braces too (G-11,
+docs/09-security.md Rule 2).
+
+Read-only: no route here calls a Wise endpoint that moves money.
 
 Reference: docs/03-data-and-routes.md
 """
@@ -18,18 +17,34 @@ Reference: docs/03-data-and-routes.md
 from __future__ import annotations
 
 import json
+import os
+import sys
 import time
 import traceback
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-# SDK contract — never import from apps.*. Bare imports on purpose: a defensive
-# try/except ImportError demotes a hard load failure into a silent runtime
-# crash. The plugin loader surfaces real import errors in
-# /system/logs?source=plugin_loader. See docs/07-shipping-and-operator-flow.md.
-from nousviz_sdk import get_pg_conn, DictCursor, log_event
+# SDK contract — bare imports on purpose (a try/except ImportError would
+# demote a hard load failure into a silent runtime crash).
+from nousviz_sdk import get_pg_conn, DictCursor, get_credential, get_connection_field, log_event
+
+# src/ on sys.path so the slug-prefixed client is importable from here (G-1).
+_PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_SRC_DIR = os.path.join(_PLUGIN_ROOT, "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+from wise_client import (  # noqa: E402
+    DEFAULT_API_VERSION,
+    DEFAULT_BASE_URL,
+    WiseClient,
+    WiseError,
+    is_sca_exempt,
+)
+import wise_parsers as P  # noqa: E402
 
 
 router = APIRouter()
@@ -37,20 +52,76 @@ PLUGIN_SLUG = "wise"
 BASE = f"/plugins/{PLUGIN_SLUG}"
 
 
+# ── Auth ────────────────────────────────────────────────────────────────────
+
+
+def _require_analyst(request: Request) -> str:
+    """Reject unauthenticated callers.
+
+    The auth middleware sets `request.state.user_identity`. There is no SDK
+    helper for this — reading it off the Request is the documented contract.
+    """
+    identity = getattr(request.state, "user_identity", None)
+    if not identity:
+        raise HTTPException(status_code=401, detail="Auth required")
+    return identity
+
+
+# ── Helpers ─────────────────────────────────────────────────────────────────
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _jsonify(value: Any) -> Any:
+    """Make psycopg2 output JSON-serialisable.
+
+    NUMERIC comes back as Decimal, which FastAPI's default encoder refuses.
+    Floats are correct for display here; the authoritative values stay in
+    Postgres as NUMERIC.
+    """
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {k: _jsonify(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonify(v) for v in value]
+    return value
+
+
+def _rows(sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+    """Run a query and return JSON-safe dict rows."""
+    with get_pg_conn() as conn:
+        cur = DictCursor(conn.cursor())  # wrapper class, NOT cursor_factory (G-2)
+        cur.execute(sql, params)
+        return [_jsonify(dict(row)) for row in cur.fetchall()]
+
+
+def _one(sql: str, params: tuple = ()) -> dict[str, Any] | None:
+    result = _rows(sql, params)
+    return result[0] if result else None
+
+
+def _state(key: str) -> dict[str, Any]:
+    row = _one("SELECT value FROM wise_sync_state WHERE key = %s", (key,))
+    if not row:
+        return {}
+    value = row.get("value")
+    if isinstance(value, dict):
+        return value
+    try:
+        return json.loads(value) if value else {}
+    except (TypeError, ValueError):
+        return {}
 
 
 def _record_action_run(
     *, job_id: str, status: str, duration_ms: int, detail: dict[str, Any]
 ) -> None:
-    """Write a job_runs row so action handlers advance the setup checklist.
-
-    `last_test_success` predicate looks at the most recent terminal status
-    of any job_runs row matching `sync:<slug>` OR `hook:<slug>:*`. This
-    helper writes a `hook:<slug>:test_connection` row when the test action
-    fires.
-    """
+    """Write a job_runs row so the setup-checklist predicates advance."""
     try:
         with get_pg_conn() as conn:
             cur = conn.cursor()
@@ -62,11 +133,10 @@ def _record_action_run(
                 )
                 VALUES (%s, %s, 'manual', now(), now(), %s, %s::jsonb)
                 """,
-                (job_id, status, duration_ms, json.dumps(detail)),
+                (job_id, status, duration_ms, json.dumps(detail, default=str)),
             )
             conn.commit()
     except Exception as exc:
-        # Don't bring down the action just because audit logging failed.
         log_event(
             "warning",
             f"Failed to write job_runs row for {job_id}",
@@ -74,261 +144,458 @@ def _record_action_run(
         )
 
 
+def _build_client() -> WiseClient:
+    return WiseClient(
+        get_credential(PLUGIN_SLUG, "api_token") or "",
+        base_url=get_connection_field(PLUGIN_SLUG, "base_url") or DEFAULT_BASE_URL,
+        api_version=get_connection_field(PLUGIN_SLUG, "api_version") or DEFAULT_API_VERSION,
+    )
+
+
 # ── Health ──────────────────────────────────────────────────────────────────
 
 
 @router.get(f"{BASE}/health-check")
 def health_check() -> dict[str, Any]:
-    """Liveness endpoint. Operators / scripts hit this to confirm the
-    deployed version of the plugin matches what was tagged. See
-    docs/08-sop-and-discipline.md "Verify deployed = tagged".
-    """
+    """Liveness + deployed-version check. Intentionally unauthenticated and
+    intentionally free of account data — it reports counts, never values."""
     try:
-        with get_pg_conn() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT count(*) FROM wise_items")
-            (n,) = cur.fetchone()
+        counts = _one(
+            """
+            SELECT (SELECT count(*) FROM wise_profiles)        AS profiles,
+                   (SELECT count(*) FROM wise_balances)        AS balances,
+                   (SELECT count(*) FROM wise_activities)      AS activities,
+                   (SELECT count(*) FROM wise_transfers)       AS transfers,
+                   (SELECT count(*) FROM wise_statement_lines) AS statement_lines
+            """
+        ) or {}
+        last = _state("last_sync")
         return {
-            "plugin": PLUGIN_SLUG,
-            "version": "0.1.0",   # bump alongside plugin.yaml.version
             "ok": True,
-            "items_count": n,
-            "as_of": _now_iso(),
+            "plugin": PLUGIN_SLUG,
+            "counts": counts,
+            "last_sync_at": last.get("finished_at"),
+            "checked_at": _now_iso(),
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Health check failed: {e}")
+    except Exception as exc:
+        return {"ok": False, "plugin": PLUGIN_SLUG, "error": str(exc)}
 
 
-# ── Action: Test connection ─────────────────────────────────────────────────
+# ── Actions ─────────────────────────────────────────────────────────────────
 
 
 @router.post(f"{BASE}/test-connection")
-def test_connection() -> dict[str, Any]:
-    """Probe the external source. Writes a job_runs row so the operator's
-    setup checklist's `last_test_success` predicate flips.
+def test_connection(_: str = Depends(_require_analyst)) -> dict[str, Any]:
+    """Prove the token works by naming the profiles it can see.
 
-    Replace the body with a real probe. The skeleton just touches the
-    database to demonstrate the action contract.
+    Also reports whether balance statements will be reachable, because that
+    is the single biggest determinant of how much data the plugin gets and
+    the operator should learn it here rather than from an empty panel.
     """
-    started = time.monotonic()
-
+    started = time.time()
     try:
-        with get_pg_conn() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT 1")
-            cur.fetchone()
-    except Exception as e:
-        cls = e.__class__.__name__
-        msg = str(e)
-        tb = traceback.format_exc()[-1500:]
-        duration_ms = int((time.monotonic() - started) * 1000)
-
+        profiles = _build_client().list_profiles()
+    except WiseError as exc:
+        duration = int((time.time() - started) * 1000)
         _record_action_run(
             job_id=f"hook:{PLUGIN_SLUG}:test_connection",
             status="error",
-            duration_ms=duration_ms,
-            detail={"stage": "probe", "error": f"{cls}: {msg}", "traceback_tail": tb},
+            duration_ms=duration,
+            detail={"error": str(exc), "status": exc.status},
         )
+        return {"ok": False, "toast": str(exc), "level": "error"}
+    except Exception as exc:
+        duration = int((time.time() - started) * 1000)
         log_event(
             "error",
-            f"Test connection failed: {cls}",
-            detail={"error": msg, "traceback_tail": tb},
+            "Wise test-connection failed",
+            detail={"error": str(exc), "traceback": traceback.format_exc()},
         )
-        return {
-            "ok": False,
-            "level": "error",
-            "toast": f"Test connection: {cls}: {msg[:100]}",
-        }
+        _record_action_run(
+            job_id=f"hook:{PLUGIN_SLUG}:test_connection",
+            status="error",
+            duration_ms=duration,
+            detail={"error": str(exc)},
+        )
+        return {"ok": False, "toast": f"Could not reach Wise: {exc}", "level": "error"}
 
-    duration_ms = int((time.monotonic() - started) * 1000)
+    duration = int((time.time() - started) * 1000)
+    names = []
+    sca_blocked = []
+    for profile in profiles:
+        label = P.profile_display_name(profile) or str(profile.get("id"))
+        kind = (profile.get("type") or "").title()
+        names.append(f"{label} ({kind})" if kind else label)
+        country = P.profile_country(profile)
+        if country and not is_sca_exempt(country):
+            sca_blocked.append(f"{label} — {country}")
+
+    toast = f"Connected. {len(profiles)} profile(s): " + ", ".join(names)
+    if sca_blocked:
+        toast += (
+            ". Balance statements are unavailable for "
+            + "; ".join(sca_blocked)
+            + " — Wise requires SCA outside the US, CA, AU, NZ, SG and MY. "
+            "Everything else still syncs."
+        )
+
     _record_action_run(
         job_id=f"hook:{PLUGIN_SLUG}:test_connection",
         status="success",
-        duration_ms=duration_ms,
-        detail={"stage": "probe", "ok": True},
+        duration_ms=duration,
+        detail={"profiles": len(profiles), "sca_blocked": sca_blocked},
     )
-    return {
-        "ok": True,
-        "level": "info",
-        "toast": "Connection OK",
-        "duration_ms": duration_ms,
-    }
-
-
-# ── Action: Run sync ────────────────────────────────────────────────────────
+    return {"ok": True, "toast": toast, "level": "warning" if sca_blocked else "info"}
 
 
 @router.post(f"{BASE}/sync-now")
-def sync_now() -> dict[str, Any]:
-    """Enqueue a sync. Plugin declares execution_mode: async, so this
-    inserts a queued job_runs row; the jobs-worker claims it. Returns
-    immediately — never call the sync function directly from a route
-    (10-minute HTTP timeout will kill long syncs).
-    """
-    job_id = f"sync:{PLUGIN_SLUG}"
+def sync_now(_: str = Depends(_require_analyst)) -> dict[str, Any]:
+    """Queue an async sync. jobs-worker claims the row.
 
+    job_id MUST be exactly `sync:<slug>` — the worker parses the slug as
+    everything after `sync:`, so any suffix breaks dispatch.
+    """
     try:
         with get_pg_conn() as conn:
             cur = conn.cursor()
-
-            # Defence-in-depth check (concurrency_policy: skip_if_running
-            # also prevents this at the scheduler level).
-            cur.execute(
-                """
-                SELECT EXISTS (
-                    SELECT 1 FROM job_runs
-                    WHERE job_id = %s
-                      AND status IN ('queued', 'running', 'cancelling', 'paused')
-                )
-                """,
-                (job_id,),
-            )
-            (active,) = cur.fetchone()
-            if active:
-                return {
-                    "level": "warning",
-                    "toast": "A sync is already running. Watch the Overview tab.",
-                    "navigate": f"/plugin/{PLUGIN_SLUG}/overview",
-                }
-
             cur.execute(
                 """
                 INSERT INTO job_runs (job_id, status, source, started_at, details)
                 VALUES (%s, 'queued', 'manual', now(), %s::jsonb)
                 RETURNING id
                 """,
-                (job_id, json.dumps({"via": "plugin_action"})),
+                (f"sync:{PLUGIN_SLUG}", json.dumps({"trigger": "sync-now"})),
             )
-            row = cur.fetchone()
-            if row is None:
-                conn.rollback()
-                raise RuntimeError("INSERT into job_runs returned no row")
-            run_id = row[0]
+            (run_id,) = cur.fetchone()
             conn.commit()
-
         return {
+            "ok": True,
+            "toast": "Wise sync queued. Watch progress under System → Jobs.",
             "level": "info",
-            "toast": f"Sync queued (job #{run_id}). Watch the Overview tab.",
-            "navigate": f"/plugin/{PLUGIN_SLUG}/overview",
+            "run_id": run_id,
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Could not enqueue sync: {e}")
+    except Exception as exc:
+        log_event("error", "Failed to queue Wise sync", detail={"error": str(exc)})
+        return {"ok": False, "toast": f"Could not queue sync: {exc}", "level": "error"}
 
 
 # ── Data routes ─────────────────────────────────────────────────────────────
 
 
 @router.get(f"{BASE}/overview")
-def overview() -> dict[str, Any]:
-    """One fetch returns everything the Overview dashboard needs.
-    Custom widgets (SDIKpiCard, SDIKpiGrid in real plugins) read from
-    here so a single network round-trip populates a whole panel.
-    """
-    with get_pg_conn() as conn:
-        cur = DictCursor(conn.cursor())   # Correct DictCursor pattern (G-2)
+def overview(_: str = Depends(_require_analyst)) -> dict[str, Any]:
+    """Headline KPIs for the Overview dashboard."""
+    totals = _one(
+        """
+        SELECT count(*) FILTER (WHERE type = 'STANDARD')          AS currency_count,
+               count(*) FILTER (WHERE type = 'SAVINGS')           AS jar_count,
+               count(DISTINCT currency)                           AS distinct_currencies
+          FROM wise_balances
+        """
+    ) or {}
 
-        cur.execute("""
-            SELECT
-                COUNT(*)                                AS total_items,
-                COUNT(*) FILTER (WHERE is_active)       AS active_items,
-                COUNT(*) FILTER (WHERE NOT is_active)   AS inactive_items,
-                ROUND(AVG(score), 1)                    AS avg_score,
-                MAX(synced_at)                          AS last_synced
-            FROM wise_items
-        """)
-        stats = dict(cur.fetchone() or {})
+    flow = _one(
+        """
+        SELECT coalesce(sum(primary_amount) FILTER (WHERE direction = 'IN'), 0)  AS money_in,
+               coalesce(sum(primary_amount) FILTER (WHERE direction = 'OUT'), 0) AS money_out,
+               count(*)                                                          AS activity_count
+          FROM wise_activities
+         WHERE created_on >= now() - interval '30 days'
+           AND status = 'COMPLETED'
+        """
+    ) or {}
 
-        cur.execute("""
-            SELECT
-                COALESCE(NULLIF(category, ''), '(uncategorized)') AS category,
-                COUNT(*) AS count
-            FROM wise_items
-            GROUP BY COALESCE(NULLIF(category, ''), '(uncategorized)')
-            ORDER BY count DESC
-            LIMIT 10
-        """)
-        by_category = [dict(r) for r in cur.fetchall()]
+    fees = _one(
+        """
+        SELECT coalesce(sum(fee_value), 0) AS fee_total,
+               count(*)                    AS transfer_count
+          FROM wise_transfers
+         WHERE created_on >= now() - interval '30 days'
+        """
+    ) or {}
 
-    # Make timestamps JSON-serialisable
-    if stats.get("last_synced") and hasattr(stats["last_synced"], "isoformat"):
-        stats["last_synced"] = stats["last_synced"].isoformat()
+    last = _state("last_sync")
+    sca_rows = _rows(
+        """
+        SELECT p.profile_id, p.full_name, p.country_code, s.value AS sca
+          FROM wise_profiles p
+     LEFT JOIN wise_sync_state s ON s.key = 'sca:' || p.profile_id::text
+        """
+    )
+    sca_blocked = [
+        {
+            "profile_id": row["profile_id"],
+            "name": row["full_name"],
+            "country": row["country_code"],
+        }
+        for row in sca_rows
+        if isinstance(row.get("sca"), dict) and row["sca"].get("status") == "SCA_REQUIRED"
+    ]
 
     return {
-        "stats": stats,
-        "by_category": by_category,
-        "data_as_of": _now_iso(),
+        "balances": totals,
+        "cashflow_30d": flow,
+        "fees_30d": fees,
+        "last_sync_at": last.get("finished_at"),
+        "last_sync_counts": last.get("counts", {}),
+        "sca_blocked": sca_blocked,
+        "statements_available": not sca_blocked,
     }
 
 
-@router.get(f"{BASE}/items")
-def items(
-    limit:  int = Query(50, ge=1, le=1000),
-    offset: int = Query(0, ge=0),
-    search: str | None = Query(None),
-    category: str | None = Query(None),
-    active_only: bool = Query(False),
-    sort: str = Query("name"),
-    sort_dir: str = Query("asc"),
+@router.get(f"{BASE}/balances")
+def balances(_: str = Depends(_require_analyst)) -> dict[str, Any]:
+    """Current balance per currency, newest first by value."""
+    rows = _rows(
+        """
+        SELECT b.balance_id, b.profile_id, b.currency, b.type, b.name,
+               b.amount_value, b.reserved_value, b.total_worth_value,
+               b.investment_state, p.full_name AS profile_name,
+               r.rate AS rate_to_reporting
+          FROM wise_balances b
+     LEFT JOIN wise_profiles p ON p.profile_id = b.profile_id
+     LEFT JOIN LATERAL (
+               SELECT rate FROM wise_rates
+                WHERE source_currency = b.currency
+             ORDER BY rate_date DESC
+                LIMIT 1
+          ) r ON true
+         WHERE b.visible IS NOT false
+      ORDER BY b.amount_value DESC NULLS LAST
+        """
+    )
+    return {"balances": rows, "count": len(rows)}
+
+
+@router.get(f"{BASE}/balance-history")
+def balance_history(
+    days: int = Query(90, ge=1, le=1095),
+    currency: str | None = Query(None, max_length=3),
+    _: str = Depends(_require_analyst),
 ) -> dict[str, Any]:
-    """Filterable + paginated list of items. Used by the
-    SDIProgramsTable-style table widget pattern.
-
-    Allowlist sort columns + sort direction to prevent SQL injection
-    via `sort` query param.
-    """
-    SAFE_SORT = {"name", "category", "score", "synced_at"}
-    safe_sort = sort if sort in SAFE_SORT else "name"
-    safe_dir = "DESC" if sort_dir.upper() == "DESC" else "ASC"
-
-    where = ["1=1"]
-    params: list = []
-
-    if search:
-        where.append("name ILIKE %s")
-        params.append(f"%{search}%")
-    if category:
-        where.append("category = %s")
-        params.append(category)
-    if active_only:
-        where.append("is_active = true")
-
-    where_sql = " AND ".join(where)
-
-    with get_pg_conn() as conn:
-        cur = DictCursor(conn.cursor())
-        cur.execute(
-            f"""
-            SELECT id, external_id, name, category, score, is_active,
-                   synced_at
-            FROM wise_items
-            WHERE {where_sql}
-            ORDER BY {safe_sort} {safe_dir} NULLS LAST
-            LIMIT %s OFFSET %s
+    """Daily balance trend, optionally filtered to one currency."""
+    if currency:
+        rows = _rows(
+            """
+            SELECT as_of_date, currency, sum(amount_value) AS amount_value
+              FROM wise_balance_history
+             WHERE as_of_date >= current_date - %s::int
+               AND currency = %s
+          GROUP BY as_of_date, currency
+          ORDER BY as_of_date
             """,
-            (*params, limit, offset),
+            (days, currency.upper()),
         )
-        rows = [dict(r) for r in cur.fetchall()]
-
-        cur.execute(f"SELECT COUNT(*) AS n FROM wise_items WHERE {where_sql}", params)
-        total = cur.fetchone()["n"]
-
-    for r in rows:
-        if r.get("synced_at") and hasattr(r["synced_at"], "isoformat"):
-            r["synced_at"] = r["synced_at"].isoformat()
-
-    return {"rows": rows, "total": total, "data_as_of": _now_iso()}
-
-
-@router.get(f"{BASE}/items/filters")
-def items_filters() -> dict[str, Any]:
-    """Returns dropdown options for filter controls. Read once at widget
-    mount time."""
-    with get_pg_conn() as conn:
-        cur = DictCursor(conn.cursor())
-        cur.execute(
-            "SELECT DISTINCT category FROM wise_items "
-            "WHERE category IS NOT NULL AND category != '' "
-            "ORDER BY category"
+    else:
+        rows = _rows(
+            """
+            SELECT as_of_date, currency, sum(amount_value) AS amount_value
+              FROM wise_balance_history
+             WHERE as_of_date >= current_date - %s::int
+          GROUP BY as_of_date, currency
+          ORDER BY as_of_date, currency
+            """,
+            (days,),
         )
-        categories = [r["category"] for r in cur.fetchall()]
-    return {"categories": categories}
+    return {"history": rows, "days": days}
+
+
+@router.get(f"{BASE}/cashflow")
+def cashflow(
+    days: int = Query(90, ge=1, le=1095),
+    _: str = Depends(_require_analyst),
+) -> dict[str, Any]:
+    """Money in / out / net per day, from the activity feed."""
+    rows = _rows(
+        """
+        SELECT date_trunc('day', created_on)::date                              AS day,
+               coalesce(sum(primary_amount) FILTER (WHERE direction = 'IN'), 0)  AS money_in,
+               coalesce(sum(-primary_amount) FILTER (WHERE direction = 'OUT'), 0) AS money_out,
+               coalesce(sum(primary_amount), 0)                                  AS net,
+               count(*)                                                          AS activity_count
+          FROM wise_activities
+         WHERE created_on >= now() - (%s::int * interval '1 day')
+           AND status = 'COMPLETED'
+      GROUP BY 1
+      ORDER BY 1
+        """,
+        (days,),
+    )
+    return {"cashflow": rows, "days": days}
+
+
+@router.get(f"{BASE}/fx-exposure")
+def fx_exposure(_: str = Depends(_require_analyst)) -> dict[str, Any]:
+    """Holdings split by currency, with a reporting-currency conversion
+    where a rate has been synced."""
+    reporting = (get_connection_field(PLUGIN_SLUG, "reporting_currency") or "USD").upper()
+    rows = _rows(
+        """
+        SELECT b.currency,
+               sum(b.amount_value) AS amount_value,
+               max(r.rate)         AS rate,
+               CASE WHEN b.currency = %s THEN sum(b.amount_value)
+                    ELSE sum(b.amount_value) * max(r.rate)
+               END                 AS reporting_value
+          FROM wise_balances b
+     LEFT JOIN LATERAL (
+               SELECT rate FROM wise_rates
+                WHERE source_currency = b.currency
+                  AND target_currency = %s
+             ORDER BY rate_date DESC
+                LIMIT 1
+          ) r ON true
+         WHERE b.visible IS NOT false
+      GROUP BY b.currency
+      ORDER BY reporting_value DESC NULLS LAST
+        """,
+        (reporting, reporting),
+    )
+    return {"exposure": rows, "reporting_currency": reporting}
+
+
+@router.get(f"{BASE}/activities")
+def activities(
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    activity_type: str | None = Query(None, max_length=64),
+    status: str | None = Query(None, max_length=32),
+    currency: str | None = Query(None, max_length=3),
+    _: str = Depends(_require_analyst),
+) -> dict[str, Any]:
+    """Paginated activity browser. All filters are parameterised."""
+    where = ["1=1"]
+    params: list[Any] = []
+    if activity_type:
+        where.append("type = %s")
+        params.append(activity_type)
+    if status:
+        where.append("status = %s")
+        params.append(status)
+    if currency:
+        where.append("primary_currency = %s")
+        params.append(currency.upper())
+
+    clause = " AND ".join(where)
+
+    total_row = _one(f"SELECT count(*) AS total FROM wise_activities WHERE {clause}", tuple(params))
+    rows = _rows(
+        f"""
+        SELECT activity_id, type, status, title, description,
+               primary_amount, primary_currency,
+               secondary_amount, secondary_currency,
+               direction, resource_type, resource_id, created_on
+          FROM wise_activities
+         WHERE {clause}
+      ORDER BY created_on DESC NULLS LAST
+         LIMIT %s OFFSET %s
+        """,
+        tuple(params) + (limit, offset),
+    )
+    return {
+        "activities": rows,
+        "total": (total_row or {}).get("total", 0),
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@router.get(f"{BASE}/activities/filters")
+def activity_filters(_: str = Depends(_require_analyst)) -> dict[str, Any]:
+    """Distinct values for the activity browser's filter dropdowns."""
+    return {
+        "types": [r["type"] for r in _rows(
+            "SELECT DISTINCT type FROM wise_activities WHERE type IS NOT NULL ORDER BY type"
+        )],
+        "statuses": [r["status"] for r in _rows(
+            "SELECT DISTINCT status FROM wise_activities WHERE status IS NOT NULL ORDER BY status"
+        )],
+        "currencies": [r["primary_currency"] for r in _rows(
+            "SELECT DISTINCT primary_currency FROM wise_activities "
+            "WHERE primary_currency IS NOT NULL ORDER BY primary_currency"
+        )],
+    }
+
+
+@router.get(f"{BASE}/fees")
+def fees(
+    months: int = Query(12, ge=1, le=60),
+    _: str = Depends(_require_analyst),
+) -> dict[str, Any]:
+    """Wise fee spend per month per source currency."""
+    rows = _rows(
+        """
+        SELECT date_trunc('month', created_on)::date AS month,
+               source_currency                       AS currency,
+               coalesce(sum(fee_value), 0)           AS fee_total,
+               count(*)                              AS transfer_count,
+               coalesce(sum(source_value), 0)        AS volume
+          FROM wise_transfers
+         WHERE created_on >= date_trunc('month', now()) - (%s::int * interval '1 month')
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+        """,
+        (months,),
+    )
+    return {"fees": rows, "months": months}
+
+
+@router.get(f"{BASE}/transfers")
+def transfers(
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    _: str = Depends(_require_analyst),
+) -> dict[str, Any]:
+    """Transfers with rate and fee, newest first."""
+    rows = _rows(
+        """
+        SELECT transfer_id, status, reference,
+               source_currency, source_value,
+               target_currency, target_value,
+               rate, fee_value, fee_currency,
+               created_on, finished_on
+          FROM wise_transfers
+      ORDER BY created_on DESC NULLS LAST
+         LIMIT %s OFFSET %s
+        """,
+        (limit, offset),
+    )
+    total = _one("SELECT count(*) AS total FROM wise_transfers") or {}
+    return {"transfers": rows, "total": total.get("total", 0), "limit": limit, "offset": offset}
+
+
+@router.get(f"{BASE}/statements")
+def statements(
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    _: str = Depends(_require_analyst),
+) -> dict[str, Any]:
+    """Statement lines, plus an explicit availability flag.
+
+    When SCA blocks statements the table is legitimately empty. The flag and
+    reason let the UI explain that instead of rendering a blank panel.
+    """
+    blocked = [
+        row
+        for row in _rows("SELECT key, value FROM wise_sync_state WHERE key LIKE 'sca:%'")
+        if isinstance(row.get("value"), dict) and row["value"].get("status") == "SCA_REQUIRED"
+    ]
+    rows = _rows(
+        """
+        SELECT s.reference_number, s.balance_id, s.currency, s.line_type,
+               s.line_date, s.amount_value, s.fee_value,
+               s.running_balance_value, s.exchange_rate,
+               s.description, s.merchant_name, s.payment_reference
+          FROM wise_statement_lines s
+      ORDER BY s.line_date DESC NULLS LAST
+         LIMIT %s OFFSET %s
+        """,
+        (limit, offset),
+    )
+    return {
+        "lines": rows,
+        "available": not blocked,
+        "blocked_reason": (blocked[0]["value"].get("reason") if blocked else None),
+        "limit": limit,
+        "offset": offset,
+    }

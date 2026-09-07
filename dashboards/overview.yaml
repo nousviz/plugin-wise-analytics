@@ -1,10 +1,11 @@
-# dashboards/overview.yaml — Overview tab for wise.
+# dashboards/overview.yaml — Overview tab for the Wise plugin.
 #
-# Demonstrates one of every common panel type:
-#   - stat       — numeric KPI tile
-#   - bar_chart  — declarative bar chart
-#   - table      — read-only paginated table (no sort/filter/search)
-#   - custom     — plugin-shipped React widget (frontend.components)
+# One consolidated Overview rather than a tab per metric: balances first
+# (the thing you open the page to see), then flow, then cost, then the
+# statement/SCA status that explains what is and isn't populated.
+#
+# `stat` panels coerce to numeric — every query here returns a bare number,
+# no currency symbols or suffixes (G-14). Units live in the label.
 #
 # Reference: docs/04-dashboards-declarative.md
 
@@ -14,27 +15,46 @@ refresh_seconds: 60
 
 panels:
 
-  # ── KPI tiles ─────────────────────────────────────────────────────────────
-  # `stat` panels coerce values to numeric — never return TEXT here or you'll
-  # render "NaN". See appendix-gotchas.md G-14.
+  # ── Balances, in the operator's own currencies ────────────────────────────
+  # A single "total" across currencies would be a lie without conversion, so
+  # the card widget breaks it out per currency and converts using the last
+  # synced rate where one exists.
 
-  - id: total_items
+  - id: balance_cards
+    type: custom
+    component: WiseBalanceCards
+    config:
+      endpoint: "/api/plugins/wise/balances"
+      exposure_endpoint: "/api/plugins/wise/fx-exposure"
+
+
+  # ── Headline KPIs ─────────────────────────────────────────────────────────
+
+  - id: currencies_held
     type: stat
-    label: Total items
-    query: SELECT count(*) AS value FROM wise_items
+    label: Currencies held
+    query: >
+      SELECT count(DISTINCT currency)::bigint AS value
+      FROM wise_balances
+      WHERE visible IS NOT false
     fallback_empty: true
 
-  - id: active_items
+  - id: activities_30d
     type: stat
-    label: Active
-    query: SELECT count(*) AS value FROM wise_items WHERE is_active = true
+    label: Transactions (30d)
+    query: >
+      SELECT count(*)::bigint AS value
+      FROM wise_activities
+      WHERE created_on >= now() - interval '30 days'
     fallback_empty: true
 
-  - id: avg_score
+  - id: transfers_30d
     type: stat
-    label: Avg score
-    # Numeric only — `% suffix` would produce NaN. Move units to label.
-    query: SELECT ROUND(AVG(score), 1) AS value FROM wise_items WHERE score IS NOT NULL
+    label: Transfers sent (30d)
+    query: >
+      SELECT count(*)::bigint AS value
+      FROM wise_transfers
+      WHERE created_on >= now() - interval '30 days'
     fallback_empty: true
 
   - id: last_sync_age
@@ -49,70 +69,127 @@ panels:
     fallback_empty: true
 
 
-  # ── Bar chart ─────────────────────────────────────────────────────────────
-  # x_label / y_label propagate to the chart legend on NousViz core v0.9.4.8+.
-  # On older cores, the legend reads literal "y". See appendix-gotchas.md G-16.
+  # ── Cashflow ──────────────────────────────────────────────────────────────
 
-  - id: items_by_category
+  - id: cashflow
+    type: custom
+    component: WiseCashflow
+    config:
+      endpoint: "/api/plugins/wise/cashflow?days=90"
+      title: "Money in vs out — last 90 days"
+
+
+  # ── Currency exposure ─────────────────────────────────────────────────────
+
+  - id: fx_exposure
+    type: custom
+    component: WiseFxExposure
+    config:
+      endpoint: "/api/plugins/wise/fx-exposure"
+      title: "Where your money sits"
+
+
+  # ── Fee spend ─────────────────────────────────────────────────────────────
+  # Fees come from transfer detail, which is only fetched for transfers the
+  # activity feed surfaced. Empty until the transfer phase has run.
+
+  - id: fees_by_month
     type: bar_chart
-    label: Items by category
+    label: Wise fees per month (by source currency)
     query: >
       SELECT
-        COALESCE(NULLIF(category, ''), '(uncategorized)') AS x,
-        count(*) AS y
-      FROM wise_items
-      GROUP BY COALESCE(NULLIF(category, ''), '(uncategorized)')
-      ORDER BY y DESC
-      LIMIT 10
+        to_char(date_trunc('month', created_on), 'YYYY-MM') || ' ' ||
+          COALESCE(source_currency, '?') AS x,
+        ROUND(SUM(fee_value), 2) AS y
+      FROM wise_transfers
+      WHERE created_on >= now() - interval '12 months'
+        AND fee_value IS NOT NULL
+      GROUP BY 1
+      ORDER BY 1
     x_key: x
     y_key: y
-    x_label: Category
-    y_label: Items
+    x_label: Month
+    y_label: Fees
     fallback_empty: true
 
 
-  # ── Custom widget panel ───────────────────────────────────────────────────
-  # Render a plugin-shipped React component. The `config:` block flows
-  # verbatim to `props.config` in the widget. The widget reads its data
-  # via window.NousViz.widgets.apiFetch from `config.endpoint`.
-  #
-  # Reference: docs/05-widgets-custom-react.md
+  # ── Balance trend ─────────────────────────────────────────────────────────
+  # Wise exposes no historical-balance endpoint, so this fills in from the
+  # day the plugin was installed onward. It is legitimately sparse at first.
 
-  - id: kpi_avg_score_widget
-    type: custom
-    component: WiseKpiCard
-    config:
-      label: Average score (custom widget)
-      endpoint: "/api/plugins/wise/overview"
-      value_path: "stats.avg_score"
-      color: blue
-      sublabel: "0–100 scale"
-
-
-  # ── Table ─────────────────────────────────────────────────────────────────
-  # Declarative `table` is read-only — no sort, no filter, no search, no
-  # click-to-drill. Good for short fixed lists. For interactive tables,
-  # write a custom widget. See appendix-gotchas.md G-17.
-
-  - id: recent_items
-    type: table
-    label: Recent items (top 50)
+  - id: balance_trend
+    type: bar_chart
+    label: Balance by currency (accumulated since install)
     query: >
       SELECT
-        external_id,
-        name,
-        COALESCE(category, '—') AS category,
-        score,
-        CASE WHEN is_active THEN 'Yes' ELSE 'No' END AS active,
-        to_char(synced_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS synced
-      FROM wise_items
-      ORDER BY synced_at DESC
-      LIMIT 50
+        to_char(as_of_date, 'YYYY-MM-DD') || ' ' || currency AS x,
+        ROUND(SUM(amount_value), 2) AS y
+      FROM wise_balance_history
+      WHERE as_of_date >= current_date - 30
+      GROUP BY 1
+      ORDER BY 1
+    x_key: x
+    y_key: y
+    x_label: Day
+    y_label: Balance
+    fallback_empty: true
+
+
+  # ── Recent transfers ──────────────────────────────────────────────────────
+
+  - id: recent_transfers
+    type: table
+    label: Recent transfers
+    query: >
+      SELECT
+        COALESCE(reference, '—') AS reference,
+        COALESCE(source_currency, '?') AS from_ccy,
+        ROUND(source_value, 2) AS sent,
+        COALESCE(target_currency, '?') AS to_ccy,
+        ROUND(target_value, 2) AS received,
+        ROUND(rate, 5) AS rate,
+        ROUND(fee_value, 2) AS fee,
+        COALESCE(status, '—') AS status,
+        to_char(created_on AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS created
+      FROM wise_transfers
+      ORDER BY created_on DESC NULLS LAST
+      LIMIT 25
     columns:
-      - { key: external_id, label: ID }
-      - { key: name,        label: Name }
-      - { key: category,    label: Category }
-      - { key: score,       label: Score, type: number }
-      - { key: active,      label: Active }
-      - { key: synced,      label: Synced (UTC) }
+      - { key: reference, label: Reference }
+      - { key: from_ccy,  label: From }
+      - { key: sent,      label: Sent,     type: number }
+      - { key: to_ccy,    label: To }
+      - { key: received,  label: Received, type: number }
+      - { key: rate,      label: Rate,     type: number }
+      - { key: fee,       label: Fee,      type: number }
+      - { key: status,    label: Status }
+      - { key: created,   label: Created (UTC) }
+    fallback_empty: true
+
+
+  # ── Statement availability ────────────────────────────────────────────────
+  # This panel exists so an empty statement table reads as "explained", not
+  # "broken". It states the SCA position per profile in words.
+
+  - id: statement_status
+    type: table
+    label: Balance statement access
+    query: >
+      SELECT
+        COALESCE(p.full_name, p.profile_id::text) AS profile,
+        COALESCE(p.country_code, '—') AS country,
+        CASE
+          WHEN s.value ->> 'status' = 'OK' THEN 'Available'
+          WHEN s.value ->> 'status' = 'SCA_REQUIRED' THEN 'Blocked — Wise requires SCA outside US, CA, AU, NZ, SG, MY'
+          ELSE 'Not yet checked — run a sync'
+        END AS statement_access,
+        (SELECT count(*) FROM wise_statement_lines l WHERE l.profile_id = p.profile_id)::bigint AS lines_stored
+      FROM wise_profiles p
+      LEFT JOIN wise_sync_state s ON s.key = 'sca:' || p.profile_id::text
+      ORDER BY profile
+    columns:
+      - { key: profile,           label: Profile }
+      - { key: country,           label: Registered in }
+      - { key: statement_access,  label: Statement access }
+      - { key: lines_stored,      label: Lines stored, type: number }
     fallback_empty: true

@@ -1,104 +1,203 @@
-# PLAN.md
+# PLAN.md — plugin-wise
 
-The SOP for this plugin. Every change goes through these gates **before** code is written:
+The SOP for this plugin. Every change goes through these gates **before** code is
+written:
 
-1. **Ticket** — what's broken / what's missing, with specific evidence
-2. **Plan** — 3-5 lines of how
-3. **Test plan** — what success looks like (operator-visible checks — see `docs/11-verification-spec.md` in the parent guide for the template)
-4. **CHANGELOG stub** — draft the user-facing entry
+1. **Ticket** — what's missing, with specific evidence
+2. **Plan** — how
+3. **Test plan** — operator-visible success criteria
+4. **CHANGELOG stub** — the user-facing entry
 
-If any gate is missing, you don't have permission to write code. Same applies to Claude Code — it refuses without these gates filled in.
+Reference: `docs/08-sop-and-discipline.md` in the parent `nousviz-plugin-authoring`
+guide.
 
-For a brand-new plugin: walk through the eight intake questions in `docs/00-conversation-starter.md` (parent guide) before filling in the v0.1.0 ticket below. The intake answers BECOME the ticket + plan + test plan.
+---
 
-Reference: see `docs/08-sop-and-discipline.md` in the parent `nousviz-plugin-authoring` guide.
+## Scope research — what a Personal API Token can actually reach
+
+Harvested 2026-09-07 from `docs.wise.com` (raw HTML → text; the rendered docs site
+truncates under WebFetch). Cached under `docs-wise-api/` (gitignored).
+
+**The two Wise docs pages disagree, and the endpoint reference wins.** The
+[Personal API token guide](https://docs.wise.com/guides/developer/auth-and-security/personal-api-token)
+claims personal tokens are "limited to the endpoints for creating quotes,
+retrieving and creating recipients, creating transfers and batch groups, and
+tracking transfer events". The per-endpoint reference pages contradict this in
+both directions — they annotate each endpoint with the accepted token types, and
+the read surface is **much wider** than the guide implies while quotes and
+recipients are marked `UserToken` only.
+
+Verified per-endpoint annotations (`Security: UserToken or PersonalToken`), API
+version `2026Q3`, base URL `https://api.wise.com`:
+
+| Endpoint | Method | PersonalToken | Notes |
+|---|---|---|---|
+| `/profiles` | GET | ✅ | Personal + business profiles |
+| `/profiles/{id}` | GET | ✅ | |
+| `/profiles/{id}/activities` | GET | ✅ | **The transaction feed.** Cursor paging, `size` max 100 |
+| `/profiles/{id}/balances?types=STANDARD,SAVINGS` | GET | ✅ | Balances + Jars, `investmentState` |
+| `/profiles/{id}/balances/{balanceId}` | GET | ✅ | |
+| `/profiles/{id}/total-funds/{currency}` | GET | ✅ | Net worth in one currency |
+| `/profiles/{id}/balance-capacity` | GET | ✅ | Deposit limits |
+| `/profiles/{id}/balance-statements/{balanceId}/statement.json` | GET | ✅ | **SCA-protected.** The richest data — see below |
+| `/transfers/{transferId}` | GET | ✅ | No list endpoint exists; IDs come from activities |
+| `/transfers/{transferId}/payments` | GET | ✅ | |
+| `/transfers/{transferId}/receipt.pdf` | GET | ✅ | |
+| `/transfers/{transferId}/invoices/bankingpartner` | GET | ✅ | |
+| `/rates` | GET | ✅ | Live + historical FX |
+| `/currencies` | GET | ✅ | Reference data |
+| `/profiles/{id}/balance-movements` | POST | ✅ | **Write** — currency conversion |
+| `/profiles/{id}/transfers/{id}/payments` | POST | ✅ | **Write** — fund a transfer |
+| `/transfers/{transferId}/cancel` | PUT | ✅ | **Write** |
+| `/profiles/{id}/batch-groups` | POST/GET | ✅ | **Write** — batch payouts |
+| `/accounts` (recipients) | GET/POST | ❌ `UserToken` only | Contradicts the guide |
+| `/profiles/{id}/quotes` | POST/GET | ❌ `UserToken` only | Contradicts the guide |
+| `/profiles/{id}/multi-currency-account` | GET | ❌ `UserToken` only | |
+| `/incoming-transfers/{id}` | GET | ❌ `ClientCredentialsToken or UserToken` | |
+
+Everything under Cards, Card Transactions, Spend Limits/Controls, Disputes, KYC
+Review, Webhooks, Simulations, Payins, Bulk Settlement, Direct Debit and GPI
+Tracking is **partner-only** (OAuth 2.0 + partnership agreement + mTLS). Not
+reachable with a personal token; out of scope permanently.
+
+**No `list transfers` endpoint exists** in `2026Q3`, `Preview 2026Q4` or `Legacy`.
+`/profiles/{id}/activities` is the only way to enumerate money movement, and
+transfer detail is then fetched per-ID.
+
+### SCA gate on balance statements (load-bearing)
+
+`GET /balance-statements/.../statement.json` is annotated:
+
+> This endpoint is SCA protected. SCA requirements apply to profiles registered
+> outside of the following regions: **US, AU, NZ, SG, CA, MY**. This additional
+> authentication is only required once every 90 days.
+
+A non-exempt profile gets **HTTP 403** on the first call. Satisfying it requires
+the One Time Token / SCA-over-API flow, which is documented for partner
+integrations, not personal tokens.
+
+Consequence for the design: the statement sync must treat 403 as an **expected,
+non-fatal** outcome — record it, surface it in the UI as "statements unavailable
+for this profile (SCA required)", and fall back to `/activities`. It must not
+fail the sync run.
+
+Statement constraints: `intervalStart`/`intervalEnd` window **cannot exceed 469
+days**; `type=COMPACT` (one line per transaction) or `FLAT` (fees on separate
+lines — the accounting-correct choice).
+
+### Other verified constraints
+
+- **Rate limits**: 100 req/sec, 1000 req/min. `429` returns `Retry-After`.
+- **Versioning**: calendar-based, quarterly, URL-based (`/2026Q3/...`). `2026Q4`
+  becomes Latest on 1 Oct 2026. Breaking changes only at a version bump, so the
+  version segment must be a config field, not a hardcoded constant.
+- **Correlation header**: `X-External-Correlation-Id` (UUID, ≤36 chars), echoed
+  back. Response carries `x-trace-id` — worth logging for support tickets.
+- **Activity amounts are display strings** (`"150 JPY"`, `"1.50 SGD"`), not
+  structured numerics. Must be parsed into amount + currency.
+- **Activity `title`/`description` contain HTML** (`"<strong>Test Payment</strong>"`).
+  Must be stripped server-side — never rendered raw into a widget.
+
+### Open questions (must be answered before v0.1.0 ships)
+
+1. **Which country is the Wise business profile registered in?** If US/CA/AU/NZ/
+   SG/MY, balance statements work and become the primary data source. Otherwise
+   the plugin runs in activities-only mode. Code handles both; this only changes
+   how rich the dashboards are.
+2. **Does the token-creation UI still offer read-only vs full-access?** Not
+   documented on the current Personal API token page. To be confirmed by the
+   operator at token-creation time. The plugin assumes read-only and never calls
+   a write endpoint in v0.1.0.
 
 ---
 
 ## Implementation phases
 
-### v0.1.0 — Initial scaffold
+### v0.1.0 — Read-only ingestion + Overview
 
-**Ticket.** New plugin scaffolded from `nousviz-plugin-authoring` skeleton. First version proves the install flow works end-to-end on a NousViz instance.
+**Ticket.** No NousViz plugin exists for Wise. A Wise business account holds
+multi-currency balances and a full money-movement history that is currently only
+visible by logging into wise.com. Operators want balances, cashflow, FX exposure
+and fee spend as first-class NousViz data alongside their other sources.
 
 **Plan.**
-1. Walk the user through the eight intake questions in `docs/00-conversation-starter.md`. Capture answers here.
-2. Customize plugin.yaml: identity (name, slug, repo URL, publisher), description, connections.fields (mark sensitive fields `secret: true`), category from the documented allowlist.
-3. Customize migration: rename `wise_items` to fit your domain. Confirm column types match the row-shape from intake question 3.
-4. Customize sync: replace `_fetch_items` fixture with real external fetch. Use credentials from `get_credential()` and config from `get_connection_field()`.
-5. Customize routes: replace demo overview/items endpoints with what your widgets need. Add `Depends(_require_analyst)` to every data route.
-6. Customize dashboard: pick KPIs that matter, point chart at real data. Confirm panels match the layout from intake question 4.
-7. Customize widget: rename, change colour / value path / endpoint. If no custom widget needed, run `new-plugin.sh --no-widget` instead.
-8. Run `scripts/smoke-test.sh`. Fix any failures.
-9. Run `scripts/preflight.sh`. Fix any failures.
-10. Tag v0.1.0 and install on dev NousViz instance.
+1. `plugin.yaml` — one `api_key` connection: `api_token` (secret), plus
+   non-secret `api_version` (default `2026Q3`), `base_url` (default
+   `https://api.wise.com`), `backfill_days` (default `365`),
+   `statement_type` (`FLAT`).
+2. Migration `001_wise_schema.sql` + matching `_down.sql` — 8 tables, `wise_`
+   prefix (see schema below).
+3. `src/wise_client.py` — bearer auth, version-prefixed path builder, correlation
+   ID per request, 429 backoff honouring `Retry-After`, cursor paginator, and a
+   `ScaRequired` exception raised on 403 from statement endpoints.
+4. `src/wise_sync.py` — `BaseSyncScript` subclass. Order: profiles → balances →
+   total funds → activities (incremental via `since` watermark) → transfer detail
+   for new `TRANSFER`-type activities → statements per balance (skipped on 403) →
+   rates for held currencies.
+5. `api/routes.py` — `/health-check`, `/test-connection`, `/overview`,
+   `/balances`, `/cashflow`, `/activities`, `/fees`, `/fx`. Every data route gets
+   `Depends(_require_analyst)`.
+6. `dashboards/overview.yaml` — one consolidated Overview rather than a tab
+   per metric, plus an Activities browser tab.
+7. Widgets: `WiseBalanceCards.tsx` (multi-currency KPI row), `WiseCashflow.tsx`
+   (in/out/net bars), `WiseFxExposure.tsx` (currency split donut). Host theme
+   tokens only, no hardcoded hex.
+8. `smoke-test.sh` + `preflight.sh` clean, then tag.
 
-**Test plan.** Use the template from `docs/11-verification-spec.md` in the parent guide. Replace every `<placeholder>` with values specific to this plugin. Below is the v0.1.0 minimum — copy the full template for richer test plans:
+**Schema (`wise_` prefix, 8 tables).**
+
+| Table | Grain | Source |
+|---|---|---|
+| `wise_profiles` | one row per profile | `/profiles` |
+| `wise_balances` | one row per balance, current snapshot | `/profiles/{id}/balances` |
+| `wise_balance_history` | one row per balance per day | daily snapshot of the above |
+| `wise_activities` | one row per activity | `/profiles/{id}/activities` |
+| `wise_transfers` | one row per transfer | `/transfers/{id}` |
+| `wise_statement_lines` | one row per statement line | `statement.json` (SCA-gated) |
+| `wise_rates` | one row per currency pair per day | `/rates` |
+| `wise_sync_state` | watermarks + SCA status per profile | internal |
+
+**Test plan.**
 
 #### Install + first launch
-- [ ] Install completes without error toast
-- [ ] Sidebar shows the plugin's display name
-- [ ] Click sidebar entry — page loads at `/plugin/<slug>` without "Plugin failed to load" banner
+- [ ] Install from Git completes without an error toast
+- [ ] Sidebar shows "Wise"
+- [ ] `/plugin/wise` loads with no "Plugin failed to load" banner
 - [ ] No browser console errors
 
 #### Settings tab
-- [ ] Setup checklist shows 4 items
-- [ ] Connection form has the expected fields
-- [ ] Sensitive fields render as ●●●●●●●●; structural fields render as plain text
+- [ ] Connection form shows: API token, API version, Base URL, Backfill days, Statement type
+- [ ] API token renders as ●●●●●●●● ; the other four render as plain text
+- [ ] Saving an obviously bad token → **Test connection** returns a clear failure, not a 500
 
 #### Configure → test → sync
-- [ ] Save credentials → "Configure connection" item ticks green
-- [ ] Click "Test connection" → success toast → "Verify connection" item ticks green
-- [ ] Click "Run sync" → sync queues + completes → "Run the first sync" ticks green
-- [ ] Within 30s of install, "Confirm automatic sync is scheduled" ticks green
-- [ ] Setup checklist disappears (all 4 green)
+- [ ] **Test connection** with a real token returns the profile name(s) and profile type(s)
+- [ ] **Run sync** completes; the run appears in Settings → System → Logs with `[wise]`
+- [ ] `wise_profiles` has ≥1 row; `wise_balances` row count == currencies held
+- [ ] `wise_activities` populated; `primary_amount` and `primary_currency` are split correctly (no `"150 JPY"` strings in a numeric column)
+- [ ] No HTML tags survive in `wise_activities.title`
+- [ ] A second **Run sync** is incremental — activity count grows by the true delta, not by a full re-import
 
-#### Overview dashboard
-- [ ] All KPI tiles show numeric values (no NaN)
-- [ ] Bar chart renders with at least 1 bar
-- [ ] Table renders with at least 1 row
-- [ ] (If custom widget) Custom widget renders without placeholder
-- [ ] Browser console clean across page load + tab switching
+#### SCA branch (whichever applies)
+- [ ] Exempt profile (US/CA/AU/NZ/SG/MY): `wise_statement_lines` populated, `wise_sync_state.sca_status = 'OK'`
+- [ ] Non-exempt profile: sync **still completes green**, `sca_status = 'SCA_REQUIRED'`, and the Overview shows the explanatory empty state rather than a blank panel
 
-#### Pre-tag verification
-- [ ] `git ls-remote --tags origin` shows `v0.1.0` (tag pushed, not just created locally)
-- [ ] `plugin.yaml` `version:` field matches the latest tag exactly
-- [ ] `scripts/smoke-test.sh` passes
-- [ ] `scripts/preflight.sh` passes
+#### Overview
+- [ ] Balance cards show one card per held currency with the correct amount
+- [ ] Cashflow chart in/out totals reconcile against a hand-check of the same window in the Wise UI
+- [ ] Every widget is legible in both light and dark mode
 
-**CHANGELOG stub.** See `CHANGELOG.md` "[0.1.0] — Initial scaffold".
+#### Uninstall
+- [ ] Uninstall drops all 8 tables (down migration runs clean)
+
+**CHANGELOG stub.** See `CHANGELOG.md` `[Unreleased]`.
 
 ---
 
-<!--
-Template for subsequent versions — copy-paste and fill in:
+### v0.2.0 — Write actions (not in v0.1.0)
 
-### vX.Y.Z — <one-line summary>
-
-**Ticket.** What's broken / what's missing. Cite specific evidence (error
-message, log entry, file:line). Why this needs fixing now vs later.
-
-**Plan.**
-1. First step.
-2. Second step.
-
-**Test plan.** Use the template from `docs/11-verification-spec.md`. The
-full template covers install, settings, configure/test/sync, dashboards,
-custom-widget interactions, update flow, and "what the operator should
-NOT see." For a small change, include just the sections affected.
-
-- [ ] `git ls-remote --tags origin` shows the new tag (not just local)
-- [ ] `plugin.yaml` `version:` matches the tag
-- [ ] `scripts/smoke-test.sh` passes
-- [ ] `scripts/preflight.sh` passes
-- [ ] Operator-visible check 1 (specific to this version's change)
-- [ ] Operator-visible check 2
-- [ ] No regression on X
-- [ ] No browser console errors
-
-**CHANGELOG stub.**
-\```
-### Fixed/Added/Changed — vX.Y.Z: <summary>
-- Bullet 1
-\```
--->
+Deferred deliberately. Money-movement writes (`balance-movements`,
+`transfers/{id}/payments`, `cancel`, `batch-groups`) are a different risk class
+from analytics, and NousViz `actions:` buttons are pressable by anyone with
+plugin access. Ships only after v0.1.0 is trusted, behind a separate
+full-access-token credential field so an operator can run read-only.

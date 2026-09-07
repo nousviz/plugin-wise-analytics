@@ -1,98 +1,142 @@
-# wise
+# Wise — NousViz plugin
 
-A NousViz plugin scaffold. After running `scripts/new-plugin.sh` from the parent guide repo, this README is renamed for your plugin and you start editing.
+Multi-currency balances, cashflow, FX exposure and fee spend from a Wise
+business account.
 
-This file is what operators read when they look at your plugin's GitHub page or marketplace listing. Replace this paragraph with what your plugin actually does.
+- **Slug:** `wise`
+- **Repo:** `git@github.com:statsdroneadmin/plugin-wise.git`
+- **Auth:** Wise Personal API Token (Bearer)
+- **API:** Wise Platform API, calendar-versioned (`2026Q3` at time of writing)
+- **Direction:** read-only — no route or sync call in this plugin moves money
 
 ---
 
-## What this plugin does
+## What it collects
 
-(Describe the use case in 2-3 paragraphs. Who is this for, what does it pull in, what does it surface.)
+| Table | Grain | Wise source |
+|---|---|---|
+| `wise_profiles` | one per profile | `GET /profiles` |
+| `wise_balances` | one per balance (incl. Jars) | `GET /profiles/{id}/balances` |
+| `wise_balance_history` | one per balance per day | accumulated locally |
+| `wise_activities` | one per activity | `GET /profiles/{id}/activities` |
+| `wise_transfers` | one per transfer | `GET /transfers/{id}` |
+| `wise_statement_lines` | one per statement line | `statement.json` (SCA-gated) |
+| `wise_rates` | one per pair per day | `GET /rates` |
+| `wise_sync_state` | watermarks + SCA status | internal |
 
----
+Sync runs every 6 hours, incrementally, in the jobs-worker.
 
 ## Setup
 
-1. **Install** via NousViz's "Add private plugin" flow with the SSH URL of this repo.
-2. **Configure connection** on the Settings tab. Paste API key + base URL (default works for production).
-3. **Test connection** — click the action button. You should see a success toast.
-4. **Run sync** — click the action button. Wait ~30 seconds for the first sync to complete.
-5. **Trust frontend** — if a banner appears, click "Trust this plugin" then hard-refresh.
+1. Install via **Install from Git** using the SSH URL above.
+2. In Wise: **Your Account → Connect and manage apps → API tokens → Add new
+   token**. Complete 2-step verification. Copy the token — Wise shows it once.
+3. NousViz **Settings** tab → paste the token → Save. The save hook probes the
+   token immediately and names the profiles it can see.
+4. **Test connection** → **Run sync**.
 
-The setup checklist on the plugin page guides you through these steps.
+### Settings
 
----
-
-## Modules / Tabs
-
-- **Overview** — KPI tiles, items-by-category chart, recent items table.
-
-(Add more sections as you add tabs.)
-
----
-
-## Data
-
-- Imports into `wise_items` (rename to fit your domain) on a 6-hourly cron.
-- Sync is idempotent — running it twice produces the same state.
-- Schema in `storage/migrations/`.
+| Field | Default | Notes |
+|---|---|---|
+| Personal API token | — | Secret. Encrypted at rest. |
+| API base URL | `https://api.wise.com` | Sandbox is `https://api.wise-sandbox.com`. |
+| API version | `2026Q3` | Wise bumps quarterly; breaking changes only at a bump. |
+| First-sync backfill window (days) | `365` | Later syncs are incremental. |
+| Statement line format | `FLAT` | `FLAT` puts fees on their own line; `COMPACT` folds them in. |
+| Reporting currency | `USD` | Used for total funds and FX exposure. |
 
 ---
 
-## Operator runbook
+## Two things worth knowing before you install
 
-### Deploy key (one per plugin)
+### 1. Statements need SCA outside six countries
 
-NousViz core v0.9.5.9 (ticket B204) requires a per-repo deploy key. A single `github.com`-wide key no longer works — each plugin's repo needs its own entry registered against the exact `repo_url` (e.g. `git@github.com:<your-org>/plugin-example.git`).
+Wise protects `GET /balance-statements/.../statement.json` with Strong
+Customer Authentication and exempts profiles registered in the **US, Canada,
+Australia, New Zealand, Singapore and Malaysia**. A profile registered
+elsewhere gets `403`, and that 403 cannot be satisfied with a personal API
+token — the One Time Token / SCA-over-API flow Wise documents for it is a
+partner-integration feature.
 
-Set this up via **Settings → Deploy Keys → Add deploy key** in the NousViz admin UI. Paste the private key, set the repo URL exactly, click the row's **Test** button to confirm. If you skip this step or use a key registered for a different repo, the install / update flow fails with `Permission denied (publickey)` and a `/system/logs` entry pointing you here.
+The plugin treats this as an expected state, not a failure:
 
-Full walkthrough: see `docs/12-installing-on-nousviz.md` Step 1 in the [nousviz-plugin-authoring](https://github.com/nousviz/nousviz-plugin-authoring) guide.
+- The sync completes green and records `SCA_REQUIRED` in `wise_sync_state`.
+- **Test connection** says so in its toast.
+- The Overview tab's "Balance statement access" panel names the affected
+  profile and explains why.
+- Every other dataset is built from the activity feed, which has no such
+  restriction.
 
-### When something goes wrong
+So: in an exempt country you get accounting-grade statement lines with fees,
+running balances and exchange rates. Outside one, you get everything except
+those lines.
 
-| Symptom | Where to look |
-|---|---|
-| Setup checklist stuck at N/4 | Each item maps to a predicate — see `plugin.yaml`'s `setup_checklist` block. Cross-reference `docs/appendix-gotchas.md G-6` in the parent guide. |
-| Plugin install fails | `/system/logs?source=plugin_install` (since core v0.9.5.9 / B203). Look for `[wise]` prefix on log lines. |
-| Plugin update / "Check for updates" fails | `/system/logs?source=plugin_update`. Common cause: missing per-repo deploy key (B204 — see above). |
-| Sync fails | `/system/logs?source=sync&plugin_id=wise` |
-| Action button shows error toast | Read the toast text — it includes the exception class. Full traceback at `/system/logs?source=plugin_route` |
-| Hook (install / on_install / on_uninstall) failed | `/system/logs?source=plugin_install` or `?source=plugin_uninstall` (since core v0.9.5.9 / B203). |
-| Custom widget shows placeholder card | Trust the plugin or hard-refresh. If still broken, browser console has the error |
+### 2. Balance history starts the day you install
+
+Wise exposes no historical-balance endpoint. The plugin snapshots balances on
+every sync into `wise_balance_history`, so the balance-trend chart is empty on
+day one and fills in from there. Transactions, by contrast, backfill to the
+window you set.
+
+---
+
+## Scope: what a personal token can and cannot reach
+
+Verified against Wise's per-endpoint security annotations, not the prose guide
+— the two disagree, and the endpoint pages are authoritative. Full table in
+[PLAN.md](PLAN.md).
+
+**Reachable and used:** profiles, activities, balances, total funds, balance
+capacity, balance statements (SCA permitting), transfer detail, transfer
+payments, rates, currencies.
+
+**Marked `UserToken` only, so unavailable:** recipient accounts (`/accounts`),
+quotes, multi-currency-account details. Note this contradicts Wise's own
+personal-token guide, which claims recipients and quotes are available.
+Worth re-testing against a live token — if they do work, they are a v0.2.0
+addition.
+
+**Partner-only (OAuth 2.0 + partnership agreement + mTLS), permanently out of
+scope:** cards, card transactions, spend limits and controls, disputes, KYC
+review, webhooks, simulations, payins, bulk settlement, direct debit, GPI
+tracking.
+
+**Write endpoints a personal token *can* reach but this plugin deliberately
+does not call:** `POST /balance-movements` (currency conversion), `POST
+/transfers/{id}/payments` (fund a transfer), `PUT /transfers/{id}/cancel`,
+`POST /batch-groups`. See "Write actions" below.
+
+---
+
+## Write actions
+
+Not implemented, on purpose. NousViz `actions:` buttons are pressable by
+anyone with plugin access, and money movement is a different risk class from
+analytics. If write support is wanted it ships as v0.2.0 behind a separate
+full-access-token field, so an operator can keep running read-only.
 
 ---
 
 ## Development
 
 ```bash
-# One-time setup (only if you ship a custom widget)
-cd widget && npm install
+# Widgets
+cd widget && npm install && npm run typecheck && ./build.sh
 
-# Make changes, then rebuild widget
-cd widget && ./build.sh
+# Bundle hygiene (all three must hold)
+grep -c ReactCurrentDispatcher widget/dist/*.js    # 0
+grep -c "/api/widget-runtime/" widget/dist/*.js    # >= 2 each
+grep -Eoc 'from\s*"react"' widget/dist/*.js        # 0
 
-# Quick "did the code work?" check (no NousViz core checkout needed)
+# Release gates (scripts ship with the nousviz-plugin-authoring guide)
 /path/to/nousviz-plugin-authoring/scripts/smoke-test.sh
-
-# Pre-tag release-readiness (security audit + bundle hygiene)
 /path/to/nousviz-plugin-authoring/scripts/preflight.sh
-
-# Commit + tag + push
-git add -A && git commit -m "feat: ..."
-git tag -a v0.1.1 -m "v0.1.1 — ..."
-git push origin main && git push origin v0.1.1
 ```
 
-The version in `plugin.yaml` and the git tag must match.
+Vendored Wise API reference (gitignored) lives in `docs-wise-api/`, harvested
+from `docs.wise.com` — the rendered docs site truncates under most fetchers,
+so the raw pages were scraped to text. `docs-wise-api/scan_wise.py` regenerates
+the token-scope table.
 
-You don't need a local NousViz core checkout to develop this plugin — the install-time validator on your NousViz instance catches manifest and import errors. See `docs/01-getting-started.md` "Two paths to choose between" in the parent guide for the rare cases where a checkout helps.
-
----
-
-## Updating
-
-Operators update by clicking **Update** on the plugin's Settings page. NousViz pulls the latest `v*` tag and runs migrations. If `frontend.components` changed, the operator must re-trust the plugin.
-
-Update notes go in `CHANGELOG.md` per release. The first line under each version's heading is what operators see.
+Tag before installing: NousViz pins to the latest semver tag, not to `main`.
