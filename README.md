@@ -1,7 +1,7 @@
 # Wise — NousViz plugin
 
-Multi-currency balances, cashflow, FX exposure and fee spend from a Wise
-business account.
+Search any payment in a Wise business account, plus multi-currency balances,
+cashflow, FX exposure and fee spend.
 
 - **Slug:** `wise`
 - **Repo:** `git@github.com:statsdroneadmin/plugin-wise.git`
@@ -10,6 +10,28 @@ business account.
 - **Direction:** read-only — no route or sync call in this plugin moves money
 
 ---
+
+## Search
+
+One box across every transaction, transfer and statement line — the same
+payment is findable by its activity title, its transfer reference or its
+statement merchant name.
+
+| You type | It finds |
+|---|---|
+| `amazon` | anything mentioning Amazon, including partial words (`amaz`) |
+| `"Amazon Web Services"` | that exact phrase only |
+| `payment -amazon` | payments, excluding Amazon |
+| `INV-2291` | that reference, across all three record types |
+| `2026-03-14` or `March 2026` | records on that day or in that month |
+| `1204.55` | records with that amount |
+
+Plus filters for date range, amount range (matched on absolute value, so `500`
+finds an outgoing `-500`), currency and direction.
+
+Built on Postgres full-text (`websearch_to_tsquery`, `'simple'` config — no
+stemming, because financial text is full of proper nouns and reference codes)
+running alongside an ILIKE for partial words. Malformed input never errors.
 
 ## What it collects
 
@@ -23,6 +45,9 @@ business account.
 | `wise_statement_lines` | one per statement line | `statement.json` (SCA-gated) |
 | `wise_rates` | one per pair per day | `GET /rates` |
 | `wise_sync_state` | watermarks + SCA status | internal |
+
+Activities, transfers and statement lines each carry a `search_text` column and
+a generated `search_tsv` with a GIN index.
 
 Sync runs every 6 hours, incrementally, in the jobs-worker.
 
@@ -94,8 +119,8 @@ payments, rates, currencies.
 **Marked `UserToken` only, so unavailable:** recipient accounts (`/accounts`),
 quotes, multi-currency-account details. Note this contradicts Wise's own
 personal-token guide, which claims recipients and quotes are available.
-Worth re-testing against a live token — if they do work, they are a v0.2.0
-addition.
+Worth re-testing against a live token — if they do work, they are a
+future addition.
 
 **Partner-only (OAuth 2.0 + partnership agreement + mTLS), permanently out of
 scope:** cards, card transactions, spend limits and controls, disputes, KYC
@@ -113,7 +138,7 @@ does not call:** `POST /balance-movements` (currency conversion), `POST
 
 Not implemented, on purpose. NousViz `actions:` buttons are pressable by
 anyone with plugin access, and money movement is a different risk class from
-analytics. If write support is wanted it ships as v0.2.0 behind a separate
+analytics. If write support is wanted it ships as v0.3.0 behind a separate
 full-access-token field, so an operator can keep running read-only.
 
 ---
@@ -132,6 +157,22 @@ grep -Eoc 'from\s*"react"' widget/dist/*.js        # 0
 # Release gates (scripts ship with the nousviz-plugin-authoring guide)
 /path/to/nousviz-plugin-authoring/scripts/smoke-test.sh
 /path/to/nousviz-plugin-authoring/scripts/preflight.sh
+```
+
+### Testing the search SQL
+
+`src/wise_search.py` is a pure `(filters) -> (sql, params)` function, so the
+riskiest SQL in the plugin runs against a throwaway Postgres with no
+credentials, no NousViz runtime and no Wise account:
+
+```bash
+docker run -d --name wise_selftest -e POSTGRES_PASSWORD=test \
+  -e POSTGRES_DB=wisetest -p 55433:5432 postgres:16
+docker exec -i wise_selftest psql -U postgres -d wisetest \
+  < storage/migrations/001_wise_schema.sql
+docker exec -i wise_selftest psql -U postgres -d wisetest \
+  < storage/migrations/002_wise_search.sql
+# then seed rows and drive build_search_query() against it
 ```
 
 Vendored Wise API reference (gitignored) lives in `docs-wise-api/`, harvested

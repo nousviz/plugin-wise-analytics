@@ -14,15 +14,16 @@
 
 name: wise
 display_name: Wise
-version: 0.1.0
+version: 0.2.0
 description: >
-  Multi-currency balances, cashflow, FX exposure and fee spend from a Wise
-  business account, synced from the Wise Platform API four times a day.
+  Search and analyse a Wise business account — find any payment by name,
+  reference, amount or date, with multi-currency balances, cashflow, FX
+  exposure and fee spend, synced from the Wise Platform API.
 
 license: MIT
 icon: wallet
 category: analytics
-tags: [wise, banking, payments, multi-currency, fx, cashflow, finance]
+tags: [wise, banking, payments, multi-currency, fx, cashflow, finance, search]
 visibility: fully_private
 
 publisher:
@@ -41,6 +42,10 @@ long_description: |
   movement sits alongside your other data sources instead of behind a
   wise.com login.
 
+  - **Search** — one box across every transaction, transfer and statement
+    line. Find a payment by counterparty, reference, amount, currency or
+    date; use `"quotes"` for an exact phrase and `-word` to exclude. Filter
+    by date range, amount range, currency and direction.
   - **Balances** — every currency balance and savings Jar, with a daily
     history so you can see how each currency has moved over time.
   - **Cashflow** — money in, money out and net position per day, per
@@ -66,6 +71,7 @@ long_description: |
      see, which proves it works.
   5. Click **Run sync**. The first run backfills the window set by
      "First-sync backfill window"; later runs are incremental.
+  6. Open the **Search** tab to find any payment.
 
   ## Read-only by design
 
@@ -197,6 +203,9 @@ navigation:
 # tab per metric.
 
 dashboards:
+  - name: search
+    label: Search
+    file: dashboards/search.yaml
   - name: overview
     label: Overview
     file: dashboards/overview.yaml
@@ -284,3 +293,5 @@ frontend:
       path: widget/dist/WiseCashflow.js
     - name: WiseFxExposure
       path: widget/dist/WiseFxExposure.js
+    - name: WiseSearch
+      path: widget/dist/WiseSearch.js

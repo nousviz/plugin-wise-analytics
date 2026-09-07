@@ -194,7 +194,95 @@ and fee spend as first-class NousViz data alongside their other sources.
 
 ---
 
-### v0.2.0 — Write actions (not in v0.1.0)
+### v0.2.0 — Search across everything
+
+**Ticket.** The plugin stores the data but gives no way to *find* anything in
+it. Both dashboards are declarative `table` panels, which are read-only — no
+sort, no filter, no search, no drill (G-17). An operator who wants to answer
+"what did we pay that supplier in March" has to eyeball a 100-row table or
+leave for wise.com. The stated goal is to make it easy to identify payments,
+so search is the product, not a nice-to-have.
+
+Search must span all three record types, because a single payment shows up
+differently in each: the activity feed has the human-readable title, the
+transfer row has the reference and the fee, and the statement line has the
+merchant name and payment reference. Searching only one of them misses the
+match that the user actually typed.
+
+**Plan.**
+1. Migration `002_wise_search.sql` — add a `search_text TEXT` column and a
+   `search_tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple',
+   coalesce(search_text,''))) STORED` column to `wise_activities`,
+   `wise_transfers` and `wise_statement_lines`, each with a GIN index.
+   Backfill `search_text` for rows already stored. Columns only — no new
+   tables — so the manual-migration GRANT trap doesn't apply.
+2. `wise_parsers.build_search_text()` — one function per record type composing
+   the searchable blob. The sync writes it on every upsert, so it can never
+   drift from the row.
+3. `GET /search` — one route spanning all three tables via UNION ALL, with
+   `q`, `date_from`, `date_to`, `amount_min`, `amount_max`, `currency`,
+   `direction`, `sources`, `limit`, `offset`. Ranked by relevance or date.
+4. `WiseSearch.tsx` — search box, filter row, ranked results, pagination,
+   expandable row detail.
+5. New `dashboards/search.yaml` tab, listed first in navigation.
+
+**Query design, and why.**
+
+- **`websearch_to_tsquery('simple', q)`**, not `to_tsquery`. It parses what
+  users actually type — bare words, `"quoted phrases"`, `or`, `-exclusion` —
+  and does not raise on malformed input. `to_tsquery` throws a 500 on a stray
+  operator, which for a user-facing search box is a bug generator.
+- **`'simple'` config, not `'english'`.** No stemming: financial text is full
+  of proper nouns, references and codes where stemming actively hurts
+  ("Payoneer" → "payone"). Also keeps the generated column immutable.
+- **tsquery OR ILIKE, together.** Full-text matches whole words and phrases
+  fast; ILIKE catches partial words ("amaz" → "Amazon") and embedded
+  reference fragments that tokenise badly. Without `pg_trgm` (the plugin role
+  cannot `CREATE EXTENSION`) the ILIKE half is a sequential scan — acceptable
+  at the row counts this plugin holds, and revisited if it stops being.
+- **Dates and amounts are folded into `search_text`** as text, so typing
+  `2026-03-14` or `1234.56` matches without the user learning a filter syntax,
+  while the explicit date/amount range params stay available for precision.
+
+**Test plan.**
+
+#### Search correctness
+- [ ] Bare word matches a supplier name appearing in an activity title
+- [ ] `"exact phrase"` in quotes matches only the contiguous phrase
+- [ ] `-word` excludes results containing that word
+- [ ] Partial word (`amaz`) matches `Amazon` — the ILIKE half is working
+- [ ] A date typed as `2026-03-14` returns that day's records
+- [ ] An amount typed as `1234.56` returns records with that value
+- [ ] Malformed input (`"unclosed`, `AND OR`, `((`, a lone `-`) returns an
+      empty or best-effort result set, never a 500
+- [ ] An apostrophe and a `%` in the query are treated as literals, not as
+      SQL or LIKE wildcards
+
+#### Coverage
+- [ ] The same payment is findable by activity title, by transfer reference,
+      and by statement merchant name
+- [ ] `sources=` filter restricts to the named record types
+- [ ] Result rows name which record type they came from
+
+#### Filters
+- [ ] Date range bounds are inclusive and filter correctly
+- [ ] Amount range matches on absolute value, so an outgoing `-500` is found
+      by a `500` search
+- [ ] Currency and direction filters combine with the text query
+
+#### UI
+- [ ] Empty query shows recent records rather than a blank panel
+- [ ] Zero results state names what is searchable instead of just "no results"
+- [ ] Pagination works and the total count is correct
+- [ ] Legible in light and dark
+- [ ] Result text renders as text — a stored `<script>` in a Wise description
+      must not execute
+
+**CHANGELOG stub.** See `CHANGELOG.md` `[Unreleased]`.
+
+---
+
+### v0.3.0 — Write actions (not in v0.1.0 or v0.2.0)
 
 Deferred deliberately. Money-movement writes (`balance-movements`,
 `transfers/{id}/payments`, `cancel`, `batch-groups`) are a different risk class

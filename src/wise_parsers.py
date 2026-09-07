@@ -179,6 +179,106 @@ def money(node: Any) -> tuple[Decimal | None, str | None]:
         return None, currency
 
 
+# ── Search text ─────────────────────────────────────────────────────────────
+#
+# One blob per record, written on every upsert so it can never drift from the
+# row. Dates go in three ways — ISO, long form and month-year — so a user can
+# type "2026-03-14", "14 March 2026" or "March 2026" and hit the same record
+# without learning a filter syntax. Amounts go in as plain text for the same
+# reason.
+
+
+def _search_blob(*parts: Any) -> str:
+    """Join non-empty parts into one searchable string, de-duplicated.
+
+    De-duplication matters: currency codes and statuses repeat across fields,
+    and a blob full of "EUR EUR EUR" skews ts_rank toward whichever record
+    happens to mention a currency most often.
+    """
+    seen: set[str] = set()
+    tokens: list[str] = []
+    for part in parts:
+        if part is None:
+            continue
+        text = str(part).strip()
+        if not text:
+            continue
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        tokens.append(text)
+    return " ".join(tokens)
+
+
+def _date_forms(value: datetime | None) -> list[str]:
+    """The date spellings a person might reasonably type."""
+    if value is None:
+        return []
+    utc = value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return [
+        utc.strftime("%Y-%m-%d"),
+        utc.strftime("%d %B %Y"),
+        utc.strftime("%B %Y"),
+    ]
+
+
+def activity_search_text(activity: dict[str, Any], parsed: dict[str, Any]) -> str:
+    """Searchable blob for an activity row.
+
+    `parsed` carries the already-cleaned values so the HTML-stripped title is
+    indexed rather than the raw markup.
+    """
+    return _search_blob(
+        parsed.get("title"),
+        parsed.get("description"),
+        activity.get("type"),
+        activity.get("status"),
+        parsed.get("direction"),
+        activity.get("primaryAmount"),
+        activity.get("secondaryAmount"),
+        parsed.get("primary_currency"),
+        parsed.get("secondary_currency"),
+        parsed.get("resource_type"),
+        parsed.get("resource_id"),
+        *_date_forms(parsed.get("created_on")),
+    )
+
+
+def transfer_search_text(detail: dict[str, Any], parsed: dict[str, Any]) -> str:
+    """Searchable blob for a transfer row."""
+    details = detail.get("details") if isinstance(detail.get("details"), dict) else {}
+    return _search_blob(
+        details.get("reference"),
+        parsed.get("recipient_name"),
+        detail.get("status"),
+        detail.get("sourceCurrency"),
+        detail.get("targetCurrency"),
+        detail.get("id"),
+        detail.get("sourceValue"),
+        detail.get("targetValue"),
+        detail.get("fee"),
+        detail.get("rate"),
+        *_date_forms(parsed.get("created_on")),
+    )
+
+
+def statement_search_text(line: dict[str, Any], parsed: dict[str, Any]) -> str:
+    """Searchable blob for a statement line."""
+    return _search_blob(
+        parsed.get("description"),
+        parsed.get("merchant_name"),
+        parsed.get("payment_reference"),
+        line.get("referenceNumber"),
+        line.get("type"),
+        parsed.get("detail_type"),
+        parsed.get("currency"),
+        parsed.get("amount_value"),
+        parsed.get("fee_value"),
+        *_date_forms(parsed.get("line_date")),
+    )
+
+
 def profile_country(profile: dict[str, Any]) -> str | None:
     """Pull the registration country out of a profile object.
 

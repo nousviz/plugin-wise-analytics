@@ -45,6 +45,7 @@ from wise_client import (  # noqa: E402
     is_sca_exempt,
 )
 import wise_parsers as P  # noqa: E402
+from wise_search import build_search_query  # noqa: E402
 
 
 router = APIRouter()
@@ -562,6 +563,117 @@ def transfers(
     )
     total = _one("SELECT count(*) AS total FROM wise_transfers") or {}
     return {"transfers": rows, "total": total.get("total", 0), "limit": limit, "offset": offset}
+
+
+# ── Search ──────────────────────────────────────────────────────────────────
+#
+# One query spanning all three record types, because a single payment shows up
+# differently in each: the activity feed has the human-readable title, the
+# transfer has the reference and fee, the statement line has the merchant name
+# and payment reference. Searching one table misses the match the user typed.
+#
+# Matching is tsquery OR ILIKE:
+#   * websearch_to_tsquery handles bare words, "quoted phrases", `or`, and
+#     `-exclusion`, and — critically — never raises on malformed input.
+#     to_tsquery would 500 on a stray operator, which in a search box is a
+#     bug generator, not an edge case.
+#   * ILIKE catches partial words ("amaz" -> "Amazon") that full-text can't,
+#     since word-prefix matching alone wouldn't find mid-token fragments.
+#     Without pg_trgm (the plugin role cannot CREATE EXTENSION) this half is a
+#     sequential scan; fine at this plugin's row counts.
+
+@router.get(f"{BASE}/search")
+def search(
+    q: str = Query("", max_length=300),
+    date_from: str | None = Query(None, max_length=32),
+    date_to: str | None = Query(None, max_length=32),
+    amount_min: float | None = Query(None),
+    amount_max: float | None = Query(None),
+    currency: str | None = Query(None, max_length=3),
+    direction: str | None = Query(None, max_length=8),
+    sources: str | None = Query(None, max_length=64),
+    sort: str = Query("relevance", max_length=16),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    _: str = Depends(_require_analyst),
+) -> dict[str, Any]:
+    """Search activities, transfers and statement lines in one pass.
+
+    The SQL is built by src/wise_search.py, which is exercised directly
+    against Postgres in the offline harness. This route only executes it.
+    """
+    count_sql, rows_sql, params = build_search_query(
+        q=q,
+        date_from=date_from,
+        date_to=date_to,
+        amount_min=amount_min,
+        amount_max=amount_max,
+        currency=currency,
+        direction=direction,
+        sources=sources,
+        sort=sort,
+        limit=limit,
+        offset=offset,
+    )
+
+    try:
+        total_row = _one(count_sql, tuple(params))
+        rows = _rows(rows_sql, tuple(params + [limit, offset]))
+    except Exception as exc:
+        # A malformed date filter is the likely cause. Answer 400 with
+        # something the user can act on rather than a 500.
+        log_event("warning", "Wise search failed", detail={"error": str(exc), "q": q})
+        raise HTTPException(
+            status_code=400,
+            detail="Could not run that search. Check any date filters are YYYY-MM-DD.",
+        ) from exc
+
+    return {
+        "results": rows,
+        "total": (total_row or {}).get("total", 0),
+        "limit": limit,
+        "offset": offset,
+        "query": q.strip(),
+    }
+
+
+@router.get(f"{BASE}/search/facets")
+def search_facets(_: str = Depends(_require_analyst)) -> dict[str, Any]:
+    """Filter options plus the searchable date range, for the search UI."""
+    currencies = _rows(
+        """
+        SELECT DISTINCT currency FROM (
+            SELECT primary_currency AS currency FROM wise_activities
+            UNION SELECT source_currency FROM wise_transfers
+            UNION SELECT currency FROM wise_statement_lines
+        ) c
+        WHERE currency IS NOT NULL
+        ORDER BY currency
+        """
+    )
+    span = _one(
+        """
+        SELECT min(occurred_at) AS earliest, max(occurred_at) AS latest FROM (
+            SELECT created_on AS occurred_at FROM wise_activities
+            UNION ALL SELECT created_on FROM wise_transfers
+            UNION ALL SELECT line_date FROM wise_statement_lines
+        ) s
+        """
+    ) or {}
+    counts = _one(
+        """
+        SELECT (SELECT count(*) FROM wise_activities)      AS activity,
+               (SELECT count(*) FROM wise_transfers)       AS transfer,
+               (SELECT count(*) FROM wise_statement_lines) AS statement
+        """
+    ) or {}
+    return {
+        "currencies": [row["currency"] for row in currencies],
+        "directions": ["IN", "OUT"],
+        "earliest": span.get("earliest"),
+        "latest": span.get("latest"),
+        "counts": counts,
+    }
 
 
 @router.get(f"{BASE}/statements")

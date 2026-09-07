@@ -11,6 +11,67 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.2.0] — Search
+
+Adds the thing that makes the stored data usable: one search box across every
+transaction, transfer and statement line.
+
+Both dashboards in v0.1.0 were declarative `table` panels, which are read-only
+— no sort, no filter, no search (G-17). The data was there but a specific
+payment could not be found without scrolling. Search spans all three record
+types deliberately: the same payment appears with a human-readable title in the
+activity feed, a reference and fee on the transfer, and a merchant name on the
+statement line, so searching one table misses the match the user typed.
+
+### Added
+
+- **Search tab**, listed first — free-text box plus date-range, amount-range,
+  currency and direction filters, ranked results, pagination and expandable
+  row detail showing the reference and record ID.
+- **`GET /search`** — one `UNION ALL` across `wise_activities`,
+  `wise_transfers` and `wise_statement_lines`, normalised to a common result
+  shape that names which record type each hit came from.
+- **`GET /search/facets`** — currency list, direction list, date span and
+  per-source record counts for the filter UI.
+- **`WiseSearch` widget** — debounced query, immediate filters, empty-query
+  browse mode, and a zero-results state that names what is actually searchable
+  rather than just saying "no results".
+- **Migration `002_wise_search.sql`** — `search_text` plus a generated
+  `search_tsv` column with a GIN index on all three tables, including a
+  backfill so records synced before this version are searchable too. Columns
+  and indexes only, no new tables, so the manual-migration GRANT trap does not
+  apply.
+- **`src/wise_search.py`** — the query builder as a pure
+  `(filters) -> (sql, params)` function, extracted from the route so the
+  riskiest SQL in the plugin can be tested against a real Postgres without
+  credentials, the NousViz runtime, or a Wise account.
+
+### Search behaviour
+
+- Bare words, `"quoted phrases"`, `or`, and `-exclusion`, via
+  `websearch_to_tsquery` — which, unlike `to_tsquery`, never raises on
+  malformed input. A search box that 500s on a stray quote is a bug generator.
+- Partial words match too (`amaz` finds `Amazon`) through a parallel ILIKE.
+- Dates and amounts are folded into the indexed text in three spellings
+  (`2026-03-14`, `14 March 2026`, `March 2026`), so they can simply be typed
+  rather than requiring a filter.
+- Amount ranges match on absolute value: searching 500 finds an outgoing -500.
+- Date ranges are inclusive of the end date — picking one day returns that day.
+- `'simple'` text-search config, not `'english'`: no stemming, because
+  financial text is dense with proper nouns and reference codes that stemming
+  mangles ("Payoneer" would index as "payone").
+
+### Verified
+
+Against a real PostgreSQL 16: both migrations apply clean, and 25 search
+assertions pass — cross-source coverage, phrase and exclusion operators,
+partial-word matching, date and amount ranges, source/currency/direction
+filters, relevance ordering, pagination, `%` and `_` treated as literals,
+apostrophes and injection-shaped input inert with tables intact, and eight
+malformed tsquery inputs handled without raising.
+
+---
+
 ## [0.1.0] — Read-only Wise ingestion
 
 First release. Reads a Wise business account through a Personal API Token and
@@ -86,7 +147,7 @@ Wise endpoint that moves money.
 - **Recipients and quotes are not synced.** Wise's endpoint reference marks
   `/accounts` and `/quotes` as `UserToken` only, contradicting Wise's own
   personal-token guide. Worth re-testing against a live token; if they are in
-  fact reachable, they are a v0.2.0 addition.
+  fact reachable, they are a future addition.
 - **Not yet verified against a live Wise account.** The client, parsers and
   SCA logic are covered by offline test harnesses, but field paths in the
   transfer and statement responses are taken from Wise's published examples

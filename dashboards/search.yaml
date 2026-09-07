@@ -1,0 +1,20 @@
+# dashboards/search.yaml — Search tab for the Wise plugin.
+#
+# The whole tab is one custom widget. Declarative panels can't do interactive
+# search (G-17), and mixing a couple of stat tiles above the search box would
+# push the thing people came here to use below the fold for no benefit.
+#
+# Reference: docs/04-dashboards-declarative.md
+
+title: Search
+db_engine: postgres
+
+panels:
+
+  - id: search
+    type: custom
+    component: WiseSearch
+    config:
+      endpoint: "/api/plugins/wise/search"
+      facets_endpoint: "/api/plugins/wise/search/facets"
+      page_size: 50

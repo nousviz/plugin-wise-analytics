@@ -454,6 +454,17 @@ class WiseSync(BaseSyncScript):
                 resource = act.get("resource") if isinstance(act.get("resource"), dict) else {}
                 resource_id = resource.get("id")
 
+                parsed = {
+                    "title": P.strip_html(act.get("title")),
+                    "description": P.strip_html(act.get("description")),
+                    "direction": P.direction_for(primary_value, act.get("type")),
+                    "primary_currency": primary_ccy,
+                    "secondary_currency": secondary_ccy,
+                    "resource_type": resource.get("type"),
+                    "resource_id": str(resource_id) if resource_id is not None else None,
+                    "created_on": P.parse_timestamp(act.get("createdOn")),
+                }
+
                 cur.execute(
                     """
                     INSERT INTO wise_activities (
@@ -461,9 +472,9 @@ class WiseSync(BaseSyncScript):
                         primary_amount_raw, primary_amount, primary_currency,
                         secondary_amount_raw, secondary_amount, secondary_currency,
                         direction, resource_type, resource_id,
-                        created_on, updated_on, raw_data, synced_at
+                        created_on, updated_on, search_text, raw_data, synced_at
                     )
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb, now())
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb, now())
                     ON CONFLICT (activity_id) DO UPDATE SET
                         status               = EXCLUDED.status,
                         title                = EXCLUDED.title,
@@ -476,6 +487,7 @@ class WiseSync(BaseSyncScript):
                         secondary_currency   = EXCLUDED.secondary_currency,
                         direction            = EXCLUDED.direction,
                         updated_on           = EXCLUDED.updated_on,
+                        search_text          = EXCLUDED.search_text,
                         raw_data             = EXCLUDED.raw_data,
                         synced_at            = now()
                     """,
@@ -484,19 +496,20 @@ class WiseSync(BaseSyncScript):
                         profile_id,
                         act.get("type"),
                         act.get("status"),
-                        P.strip_html(act.get("title")),
-                        P.strip_html(act.get("description")),
+                        parsed["title"],
+                        parsed["description"],
                         primary_raw,
                         primary_value,
                         primary_ccy,
                         secondary_raw,
                         secondary_value,
                         secondary_ccy,
-                        P.direction_for(primary_value, act.get("type")),
-                        resource.get("type"),
-                        str(resource_id) if resource_id is not None else None,
-                        P.parse_timestamp(act.get("createdOn")),
+                        parsed["direction"],
+                        parsed["resource_type"],
+                        parsed["resource_id"],
+                        parsed["created_on"],
                         P.parse_timestamp(act.get("updatedOn")),
+                        P.activity_search_text(act, parsed),
                         json.dumps(act, default=str),
                     ),
                 )
@@ -567,6 +580,11 @@ class WiseSync(BaseSyncScript):
 
         details_node = detail.get("details") if isinstance(detail.get("details"), dict) else {}
 
+        parsed = {
+            "recipient_name": _recipient_name(detail),
+            "created_on": P.parse_timestamp(detail.get("created")),
+        }
+
         with get_pg_conn() as conn:
             cur = conn.cursor()
             cur.execute(
@@ -576,9 +594,9 @@ class WiseSync(BaseSyncScript):
                     source_currency, source_value, target_currency, target_value,
                     rate, fee_value, fee_currency, target_account_id,
                     recipient_name, quote_id, created_on, finished_on,
-                    raw_data, synced_at
+                    search_text, raw_data, synced_at
                 )
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb, now())
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb, now())
                 ON CONFLICT (transfer_id) DO UPDATE SET
                     status          = EXCLUDED.status,
                     reference       = EXCLUDED.reference,
@@ -591,6 +609,7 @@ class WiseSync(BaseSyncScript):
                     fee_currency    = EXCLUDED.fee_currency,
                     recipient_name  = EXCLUDED.recipient_name,
                     finished_on     = EXCLUDED.finished_on,
+                    search_text     = EXCLUDED.search_text,
                     raw_data        = EXCLUDED.raw_data,
                     synced_at       = now()
                 """,
@@ -607,10 +626,11 @@ class WiseSync(BaseSyncScript):
                     _dec(detail.get("fee")),
                     detail.get("sourceCurrency"),
                     detail.get("targetAccount"),
-                    None,
+                    parsed["recipient_name"],
                     str(detail.get("quoteUuid") or detail.get("quote") or "") or None,
-                    P.parse_timestamp(detail.get("created")),
+                    parsed["created_on"],
                     P.parse_timestamp(detail.get("dateFunded") or detail.get("finished")),
+                    P.transfer_search_text(detail, parsed),
                     json.dumps(detail, default=str),
                 ),
             )
@@ -743,6 +763,17 @@ class WiseSync(BaseSyncScript):
                 exchange = line.get("exchangeDetails") if isinstance(line.get("exchangeDetails"), dict) else {}
                 merchant = details.get("merchant") if isinstance(details.get("merchant"), dict) else {}
 
+                parsed = {
+                    "description": P.strip_html(details.get("description")),
+                    "merchant_name": merchant.get("name"),
+                    "payment_reference": details.get("paymentReference") or details.get("reference"),
+                    "detail_type": details.get("type"),
+                    "currency": currency,
+                    "amount_value": amount,
+                    "fee_value": fee,
+                    "line_date": P.parse_timestamp(line.get("date")),
+                }
+
                 cur.execute(
                     """
                     INSERT INTO wise_statement_lines (
@@ -750,9 +781,9 @@ class WiseSync(BaseSyncScript):
                         line_type, line_date, amount_value, amount_currency,
                         fee_value, fee_currency, running_balance_value,
                         exchange_rate, detail_type, description, merchant_name,
-                        payment_reference, raw_data, synced_at
+                        payment_reference, search_text, raw_data, synced_at
                     )
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb, now())
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb, now())
                     ON CONFLICT (balance_id, reference_number)
                         WHERE reference_number IS NOT NULL
                     DO UPDATE SET
@@ -763,6 +794,9 @@ class WiseSync(BaseSyncScript):
                         running_balance_value = EXCLUDED.running_balance_value,
                         exchange_rate         = EXCLUDED.exchange_rate,
                         description           = EXCLUDED.description,
+                        merchant_name         = EXCLUDED.merchant_name,
+                        payment_reference     = EXCLUDED.payment_reference,
+                        search_text           = EXCLUDED.search_text,
                         raw_data              = EXCLUDED.raw_data,
                         synced_at             = now()
                     """,
@@ -776,17 +810,18 @@ class WiseSync(BaseSyncScript):
                         profile_id,
                         currency,
                         line.get("type"),
-                        P.parse_timestamp(line.get("date")),
+                        parsed["line_date"],
                         amount,
                         amount_ccy,
                         fee,
                         fee_ccy,
                         running,
                         _dec(exchange.get("rate")),
-                        details.get("type"),
-                        P.strip_html(details.get("description")),
-                        merchant.get("name"),
-                        details.get("paymentReference") or details.get("reference"),
+                        parsed["detail_type"],
+                        parsed["description"],
+                        parsed["merchant_name"],
+                        parsed["payment_reference"],
+                        P.statement_search_text(line, parsed),
                         json.dumps(line, default=str),
                     ),
                 )
@@ -894,6 +929,35 @@ def _line_reference(line: dict[str, Any], balance_id: int) -> str:
         json.dumps({"balance_id": balance_id, "line": line}, sort_keys=True, default=str).encode()
     ).hexdigest()
     return f"sha256:{digest[:40]}"
+
+
+def _recipient_name(detail: dict[str, Any]) -> str | None:
+    """Best-effort recipient name from a transfer detail response.
+
+    Wise's transfer object identifies the recipient by `targetAccount` id
+    rather than by name, and the name — when present at all — has appeared
+    under several keys across API versions. Recipient *accounts* live behind
+    `/accounts`, which the endpoint reference marks UserToken-only, so it
+    cannot be joined for the name either.
+
+    Every path here is checked defensively and the whole thing degrades to
+    None. Verify against a live response before relying on it; if the name
+    turns out to live somewhere else entirely, this is the one place to fix.
+    """
+    for key in ("targetAccountName", "recipientName"):
+        value = detail.get(key)
+        if value:
+            return str(value)
+
+    for container_key in ("details", "targetAccountDetails", "recipient"):
+        container = detail.get(container_key)
+        if not isinstance(container, dict):
+            continue
+        for key in ("accountHolderName", "name", "recipientName", "fullName"):
+            value = container.get(key)
+            if value:
+                return str(value)
+    return None
 
 
 def _dec(value: Any) -> Decimal | None:

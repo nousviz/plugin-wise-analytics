@@ -1,0 +1,35 @@
+# Offline test harnesses
+
+None of these need a Wise account, a NousViz runtime, or credentials.
+
+| File | Covers | Needs |
+|---|---|---|
+| `test_parsers.py` | amount display-string parsing across locales, HTML stripping, timestamp handling, search-text builders | nothing |
+| `test_client.py` | auth header, URL versioning, 401/403/SCA-403 classification, 429 backoff with `Retry-After`, cursor pagination + loop guard, read-only surface | `requests` |
+| `test_search_sql.py` | the full search query against real Postgres — coverage across record types, phrase/exclusion operators, partial words, date and amount ranges, filters, literal wildcards, injection-shaped and malformed input, pagination, relevance ordering | `psycopg2`, Docker |
+
+## Running them
+
+```bash
+python3 -m venv .venv-test
+.venv-test/bin/pip install requests psycopg2-binary
+
+.venv-test/bin/python tests/test_parsers.py
+.venv-test/bin/python tests/test_client.py
+
+# test_search_sql.py needs a throwaway Postgres on :55433
+docker run -d --name wise_selftest -e POSTGRES_PASSWORD=test \
+  -e POSTGRES_DB=wisetest -p 55433:5432 postgres:16
+docker exec -i wise_selftest psql -U postgres -d wisetest \
+  -v ON_ERROR_STOP=1 < storage/migrations/001_wise_schema.sql
+docker exec -i wise_selftest psql -U postgres -d wisetest \
+  -v ON_ERROR_STOP=1 < storage/migrations/002_wise_search.sql
+docker exec -i wise_selftest psql -U postgres -d wisetest < tests/seed.sql
+
+.venv-test/bin/python tests/test_search_sql.py
+docker rm -f wise_selftest
+```
+
+Applying the migrations to a real Postgres is itself a test: it is what proves
+the generated `search_tsv` columns are legal (`to_tsvector(regconfig, text)` is
+IMMUTABLE; the single-argument form is not and would be rejected).
