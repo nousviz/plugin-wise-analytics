@@ -78,7 +78,7 @@ def hidden(value: Any) -> Any:
 
 
 def blank_digits(value: Any) -> Any:
-    """TRANSFER-2526718416 -> TRANSFER-••••••••••: the kind stays readable."""
+    """TRANSFER-1234567890 -> TRANSFER-••••••••••: the kind stays readable."""
     if value is None:
         return None
     return _DIGIT.sub("•", str(value))
