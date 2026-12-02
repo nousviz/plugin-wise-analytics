@@ -7,6 +7,7 @@ None of these need a Wise account, a NousViz runtime, or credentials.
 | `test_parsers.py` | amount display-string parsing across locales, HTML stripping, timestamp handling, search-text builders | nothing |
 | `test_client.py` | auth header, URL versioning, 401/403/SCA-403 classification, 429 backoff with `Retry-After`, cursor pagination + loop guard, read-only surface | `requests` |
 | `test_search_sql.py` | the full search query against real Postgres — coverage across record types, phrase/exclusion operators, partial words, date and amount ranges, filters, literal wildcards, injection-shaped and malformed input, pagination, relevance ordering | `psycopg2`, Docker |
+| `test_home_sql.py` | the Home-tab queries against real Postgres — a payment and its fee line as one row, a conversion as one row, totals against a direct sum, every filter, search (name, reference, note, amount, literal wildcards, injection-shaped input), paging, the 30-day summary, monthly flow, recipients, balances and the running-balance trend | `psycopg2`, Docker |
 
 ## Running them
 
@@ -27,6 +28,15 @@ docker exec -i wise_selftest psql -U postgres -d wisetest \
 docker exec -i wise_selftest psql -U postgres -d wisetest < tests/seed.sql
 
 .venv-test/bin/python tests/test_search_sql.py
+
+# test_home_sql.py needs its own database (it adds statement lines)
+docker exec wise_selftest createdb -U postgres wisehome
+for f in storage/migrations/001_wise_schema.sql storage/migrations/002_wise_search.sql \
+         tests/seed.sql tests/seed_home.sql; do
+  docker exec -i wise_selftest psql -U postgres -d wisehome -v ON_ERROR_STOP=1 < "$f"
+done
+.venv-test/bin/python tests/test_home_sql.py
+
 docker rm -f wise_selftest
 ```
 

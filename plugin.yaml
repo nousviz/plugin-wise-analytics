@@ -14,7 +14,7 @@
 
 name: wise-analytics
 display_name: Wise Analytics
-version: 0.2.2
+version: 0.3.0
 description: >
   Search and analyse a Wise business account — find any payment by name,
   reference, amount or date, with multi-currency balances, cashflow, FX
@@ -198,6 +198,9 @@ databases:
 # complete. Settings is appended by the host; do not list it here.
 
 navigation:
+  - label: Home
+    path: /plugin/wise-analytics/home
+    icon: Home
   - label: Search
     path: /plugin/wise-analytics/search
     icon: Wallet
@@ -214,6 +217,9 @@ navigation:
 # tab per metric.
 
 dashboards:
+  - name: home
+    label: Home
+    file: dashboards/home.yaml
   - name: search
     label: Search
     file: dashboards/search.yaml
@@ -306,3 +312,5 @@ frontend:
       path: widget/dist/WiseFxExposure.js
     - name: WiseSearch
       path: widget/dist/WiseSearch.js
+    - name: WiseHome
+      path: widget/dist/WiseHome.js

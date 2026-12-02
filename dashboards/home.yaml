@@ -1,0 +1,18 @@
+# dashboards/home.yaml — Home tab for the Wise plugin (v0.3.0).
+#
+# One custom panel: the whole page is the WiseHome widget, because its parts
+# talk to each other (a "needs attention" row filters the transaction list,
+# a row opens the detail panel). The widget reads two routes:
+#   GET /api/plugins/wise-analytics/home
+#   GET /api/plugins/wise-analytics/transactions
+#
+# Reference: docs/04-dashboards-declarative.md, docs/05-widgets-custom-react.md
+
+title: Home
+db_engine: postgres
+
+panels:
+
+  - id: home
+    type: custom
+    component: WiseHome

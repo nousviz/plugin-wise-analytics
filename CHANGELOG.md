@@ -11,6 +11,45 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.3.0] — Home
+
+### Added
+
+- **Home tab.** The plugin now opens on a page that shows where the money is
+  and what moved:
+  - the total across all balances in your reporting currency, with money in,
+    money out, conversions and fees for the last 30 days;
+  - one card per balance with its last 90 days, its share of the total and
+    its last movement;
+  - money in and out by month for the last 12 months;
+  - **Needs attention**: payments with no invoice attached, payments with no
+    note, balances that have not moved, and what conversions cost. Each one
+    filters the transaction list;
+  - **Recent transactions** with search (name, reference, note, amount,
+    currency), In / Out / Conversions, currency and paperwork filters, and a
+    period switch. Click a row for the full detail: amount, fee, rate, what
+    the recipient got, reference, note and attachment.
+- **Notes and attachments.** A note written on a transaction in Wise, and the
+  fact that a file is attached, now show in NousViz after the next sync. The
+  file itself stays in Wise; the page links to the transaction there when
+  Wise provides the link.
+- A payment and its fee are shown as one transaction, and a conversion as one
+  row, instead of the two or three statement lines Wise sends.
+
+### Fixed
+
+- **The statements route failed on every call** (`GET /statements` answered
+  500 since v0.1.0). No screen used it, so nothing showed the error.
+
+### Notes
+
+- Amounts in other currencies are converted with the latest synced rate, not
+  the rate on the day.
+- Home is built on balance statements. Where Wise does not provide them (SCA),
+  it shows balances and explains why the rest is empty.
+
+---
+
 ## [0.2.2] — Dashboard tabs
 
 ### Fixed

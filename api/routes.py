@@ -21,7 +21,7 @@ import os
 import sys
 import time
 import traceback
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -46,6 +46,7 @@ from wise_analytics_client import (  # noqa: E402
 )
 import wise_analytics_parsers as P  # noqa: E402
 from wise_analytics_search import build_search_query  # noqa: E402
+import wise_analytics_home as H  # noqa: E402
 
 
 router = APIRouter()
@@ -84,7 +85,7 @@ def _jsonify(value: Any) -> Any:
     """
     if isinstance(value, Decimal):
         return float(value)
-    if isinstance(value, datetime):
+    if isinstance(value, (datetime, date)):
         return value.isoformat()
     if isinstance(value, dict):
         return {k: _jsonify(v) for k, v in value.items()}
@@ -93,7 +94,7 @@ def _jsonify(value: Any) -> Any:
     return value
 
 
-def _rows(sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+def _rows(sql: str, params: tuple | dict[str, Any] = ()) -> list[dict[str, Any]]:
     """Run a query and return JSON-safe dict rows."""
     with get_pg_conn() as conn:
         cur = DictCursor(conn.cursor())  # wrapper class, NOT cursor_factory (G-2)
@@ -101,7 +102,7 @@ def _rows(sql: str, params: tuple = ()) -> list[dict[str, Any]]:
         return [_jsonify(dict(row)) for row in cur.fetchall()]
 
 
-def _one(sql: str, params: tuple = ()) -> dict[str, Any] | None:
+def _one(sql: str, params: tuple | dict[str, Any] = ()) -> dict[str, Any] | None:
     result = _rows(sql, params)
     return result[0] if result else None
 
@@ -565,6 +566,164 @@ def transfers(
     return {"transfers": rows, "total": total.get("total", 0), "limit": limit, "offset": offset}
 
 
+# ── Home (v0.3.0) ───────────────────────────────────────────────────────────
+#
+# Built on statement lines, one row per payment: see src/wise_analytics_home.py
+# for why (fee lines, the two halves of a conversion) and for the SQL.
+
+
+def _reporting() -> str:
+    value = (get_connection_field(PLUGIN_SLUG, "reporting_currency") or "USD").strip().upper()
+    return value[:3] or "USD"
+
+
+def _sca_blocked() -> list[dict[str, Any]]:
+    """Profiles Wise refuses statements for. The `%%` is a literal percent
+    sign: psycopg2 formats the statement even with an empty parameter tuple,
+    and a single one raises IndexError (the /statements route did, on every
+    call, until v0.3.0)."""
+    return [
+        row["value"]
+        for row in _rows("SELECT key, value FROM wise_sync_state WHERE key LIKE 'sca:%%'")
+        if isinstance(row.get("value"), dict) and row["value"].get("status") == "SCA_REQUIRED"
+    ]
+
+
+@router.get(f"{BASE}/home")
+def home(_: str = Depends(_require_analyst)) -> dict[str, Any]:
+    """Everything the Home tab shows above the transaction list, in one call."""
+    rep = _reporting()
+    params = {"rep": rep}
+    try:
+        summary = _one(H.summary_sql(), params) or {}
+        flow = _rows(H.flow_sql(), params)
+        payees = _rows(H.payees_sql(), {**params, "top": 5})
+        balance_rows = _rows(H.balances_sql(), params)
+        with get_pg_conn() as conn:           # dates are compared below, so not _jsonify'd first
+            cur = DictCursor(conn.cursor())
+            cur.execute(H.trend_sql(), {"days": 90})
+            trend_rows = [dict(r) for r in cur.fetchall()]
+    except Exception as exc:
+        log_event("error", "Wise home failed",
+                  detail={"error": str(exc), "traceback": traceback.format_exc()})
+        raise HTTPException(status_code=500, detail="Could not load the Wise home page.") from exc
+
+    today = datetime.now(timezone.utc).date()
+    month_ago = today - timedelta(days=30)
+    by_balance: dict[int, list[dict[str, Any]]] = {}
+    for row in trend_rows:
+        by_balance.setdefault(row["balance_id"], []).append(row)
+
+    balances_out: list[dict[str, Any]] = []
+    total = 0.0
+    total_before: float | None = 0.0
+    unconverted: list[str] = []
+    for b in balance_rows:
+        amount = b.get("amount_value")
+        rate = b.get("rep_rate")
+        points = by_balance.get(b["balance_id"], [])
+        value = amount * rate if amount is not None and rate is not None else None
+        if value is None:
+            if amount:
+                unconverted.append(b["currency"])
+        else:
+            total += value
+        # A balance with no statement line at all has not moved since the
+        # backfill start, so it was worth the same 30 days ago.
+        before = H.value_on(points, month_ago) if points else amount
+        if total_before is not None and rate is not None:
+            if before is None:
+                total_before = None           # the series starts inside the window
+            else:
+                total_before += float(before) * rate
+        last = b.get("last_date")
+        last_day = date.fromisoformat(str(last)[:10]) if last else None
+        balances_out.append({
+            "balance_id": b["balance_id"], "currency": b["currency"], "type": b.get("type"),
+            "name": b.get("name"), "amount": amount, "rate": rate, "reporting_value": value,
+            "trend": [{"day": p["day"].isoformat(), "value": float(p["running_balance"])} for p in points],
+            "last_date": last, "last_kind": b.get("last_kind"), "last_who": b.get("last_who"),
+            "idle_days": (today - last_day).days if last_day else None,
+            "has_lines": bool(b.get("line_count")),
+        })
+    for b in balances_out:
+        b["share"] = (b["reporting_value"] / total) if total and b["reporting_value"] is not None else None
+
+    # `days` is None for a balance that holds money and has no statement line
+    # at all: it has not moved since the backfill start, however long that is.
+    idle = [
+        {"currency": b["currency"], "amount": b["amount"], "days": b["idle_days"]}
+        for b in balances_out
+        if b["amount"] and (b["idle_days"] is None or b["idle_days"] >= H.IDLE_DAYS)
+    ] if summary.get("movements") else []
+    fx_fee, fx_amount = summary.get("fx_fee_90"), summary.get("fx_amount_90")
+    blocked = _sca_blocked()
+    last_sync = _state("last_sync")
+    return {
+        "reporting_currency": rep,
+        "total": total,
+        "total_30d_ago": total_before,
+        "unconverted": sorted(set(unconverted)),
+        "balances": balances_out,
+        "last_30_days": {k: summary.get(k) for k in (
+            "in_30", "out_30", "fx_30", "fees_30", "in_count", "out_count", "fx_count", "out_people")},
+        "flow": flow,
+        "attention": {
+            "no_file": summary.get("no_file") or 0,
+            "no_note": summary.get("no_note") or 0,
+            "payments_12m": summary.get("out_365") or 0,
+            "idle": idle,
+            "idle_days": H.IDLE_DAYS,
+            "fx_cost_pct": (fx_fee / fx_amount * 100) if fx_fee is not None and fx_amount else None,
+        },
+        "payees": payees,
+        "movements": summary.get("movements") or 0,
+        "movements_unconverted": summary.get("unconverted") or 0,
+        "earliest": summary.get("earliest"),
+        "latest": summary.get("latest"),
+        "statements_available": not blocked,
+        "blocked_reason": (blocked[0].get("reason") if blocked else None),
+        "last_sync_at": last_sync.get("finished_at"),
+    }
+
+
+@router.get(f"{BASE}/transactions")
+def transactions(
+    q: str = Query("", max_length=200),
+    kind: str | None = Query(None, max_length=8),
+    currency: str | None = Query(None, max_length=3),
+    flags: str | None = Query(None, max_length=64),
+    days: int = Query(90, ge=0, le=365),
+    who: str | None = Query(None, max_length=300),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    _: str = Depends(_require_analyst),
+) -> dict[str, Any]:
+    """Payments, receipts and conversions, one row each, newest first."""
+    rep = _reporting()
+    totals_sql, rows_sql, params = H.build_transactions_query(
+        reporting=rep, q=q, kind=kind, currency=currency, flags=flags,
+        days=days, who=who, limit=limit, offset=offset,
+    )
+    try:
+        totals = _one(totals_sql, params) or {}
+        rows = _rows(rows_sql, params)
+    except Exception as exc:
+        log_event("error", "Wise transactions failed",
+                  detail={"error": str(exc), "traceback": traceback.format_exc()})
+        raise HTTPException(status_code=500, detail="Could not load transactions.") from exc
+    return {
+        "rows": rows,
+        "total": totals.get("total", 0),
+        "net": totals.get("net", 0),
+        "fees": totals.get("fees", 0),
+        "unconverted": totals.get("unconverted", 0),
+        "reporting_currency": rep,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
 # ── Search ──────────────────────────────────────────────────────────────────
 #
 # One query spanning all three record types, because a single payment shows up
@@ -687,11 +846,7 @@ def statements(
     When SCA blocks statements the table is legitimately empty. The flag and
     reason let the UI explain that instead of rendering a blank panel.
     """
-    blocked = [
-        row
-        for row in _rows("SELECT key, value FROM wise_sync_state WHERE key LIKE 'sca:%'")
-        if isinstance(row.get("value"), dict) and row["value"].get("status") == "SCA_REQUIRED"
-    ]
+    blocked = _sca_blocked()
     rows = _rows(
         """
         SELECT s.reference_number, s.balance_id, s.currency, s.line_type,
@@ -707,7 +862,7 @@ def statements(
     return {
         "lines": rows,
         "available": not blocked,
-        "blocked_reason": (blocked[0]["value"].get("reason") if blocked else None),
+        "blocked_reason": (blocked[0].get("reason") if blocked else None),
         "limit": limit,
         "offset": offset,
     }
