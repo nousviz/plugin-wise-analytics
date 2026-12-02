@@ -617,6 +617,63 @@ Limits, stated on the Settings description and in the README:
 
 ---
 
+### v0.5.0 — Say what the data means
+
+**Ticket.** The plugin stores eight tables and 104 columns and describes none
+of them. The authoring kit's semantic score (the measure of how well a plugin
+explains its data to an agent or to someone new) is 0 of 100: no `datasets:`
+block, no `semantics.yaml`, no insights, no eval questions. Without them an
+agent cannot tell that a payment is two statement lines (the amount and its
+fee), that a conversion appears once on each balance, or that the activity
+feed's amounts are display strings. It will add fees twice and count
+conversions as money out.
+
+Why now: the Home tab made the data worth asking questions about, and the
+planned user score (how much context the account holder has added: notes,
+invoices, tags) needs the fields it measures declared somewhere first.
+
+**Plan.**
+1. `datasets:` in `plugin.yaml`: a label, a type (fact, dimension, internal)
+   and a description for each of the eight tables. Fact tables get a second
+   paragraph of notes for agents: grain, what is safe to sum, how to join.
+2. `semantics.yaml`: every column, the metrics the pages calculate with their
+   formulas, and five context sections (entities, rules, glossary, sensitive,
+   not in this data).
+3. `user_context:` in `semantics.yaml`: the three things only the account
+   holder can add (a note on a payment, an attached invoice, a tag on a
+   contact), where each is added and how it is read. Declared only; the score
+   built on it is the next ticket.
+4. `insights.yaml`: cards for core's Insights page. They return counts,
+   amounts and currencies, never a name, a reference or a note, because that
+   page is outside this plugin's privacy mode.
+5. `evals/questions.yaml`: questions an agent should get right, with the
+   points a good answer must make.
+6. `tests/test_semantics.py` keeps it complete: every created column
+   described, every declared table in `datasets:`, every insight safe on an
+   empty install, and each insight's SQL run as written on Postgres.
+
+No code path, table or page changes.
+
+**Test plan.**
+
+- [ ] `python tests/test_semantics.py` passes, including the insight SQL on
+      Postgres against the Home seed and against an empty database.
+- [ ] The kit's `semantic-score.py` reports 90 or more (0 before).
+- [ ] The kit's `validate-manifest.py`, `smoke-test.sh` and `preflight.sh`
+      pass. The other tests still pass.
+- [ ] No real name, reference, amount, Wise id, email or account number in
+      any new file.
+- [ ] `git ls-remote --tags origin` shows `v0.5.0`; `plugin.yaml` matches.
+- [ ] Operator: after Update, the plugin's page in the data catalog shows a
+      description for each table.
+- [ ] Operator: the Insights page lists the Wise cards. Any that fire show
+      counts and amounts only.
+- [ ] Operator: Home, Search, Overview and Activity load as before.
+
+**CHANGELOG stub.** In `CHANGELOG.md` under `[0.5.0]`.
+
+---
+
 ### Deferred — Write actions (not before the read side is trusted)
 
 Deferred deliberately. Money-movement writes (`balance-movements`,

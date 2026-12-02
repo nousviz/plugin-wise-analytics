@@ -11,6 +11,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.5.0] — What the data means
+
+Nothing on the pages changes. The plugin now explains its own data, so the
+data catalog, the Insights page and any agent working on your instance can
+read it correctly.
+
+### Added
+
+- **A description for every table and column.** Each of the eight tables says
+  what one row is, what is safe to add up and how it joins to the others. All
+  104 columns are described.
+- **The traps written down.** A payment is two statement lines (the amount
+  and its fee). A conversion shows once on each balance. Amounts in the
+  activity feed are display text. Rates exist only towards your reporting
+  currency. An agent that reads these stops double counting.
+- **Insight cards** on the Insights page: payments with no invoice attached,
+  payments with no note, a balance sitting idle, costly conversions,
+  statements blocked by Wise's security check, and a sync that has stopped.
+  They show counts, amounts and currencies only, never a name or a
+  reference.
+- **Questions an agent should get right**, with the points a good answer
+  makes, for checking an agent against this plugin.
+- **The context only you can add, declared**: a note on a payment, an
+  attached invoice, a tag on a contact. The score built on these comes next.
+
+---
+
 ## [0.4.0] — Privacy mode
 
 ### Added
