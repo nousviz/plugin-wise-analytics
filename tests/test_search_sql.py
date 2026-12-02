@@ -1,7 +1,7 @@
 """Search-query tests against a real Postgres. See tests/README.md."""
 import os, sys, psycopg2
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
-from wise_search import build_search_query
+from wise_analytics_search import build_search_query
 
 conn = psycopg2.connect(
     host=os.environ.get("PGHOST", "127.0.0.1"),

@@ -1,10 +1,10 @@
-# Wise — NousViz plugin
+# Wise Analytics — NousViz plugin
 
 Search any payment in a Wise business account, plus multi-currency balances,
 cashflow, FX exposure and fee spend.
 
-- **Slug:** `wise`
-- **Repo:** `git@github.com:statsdroneadmin/plugin-wise.git`
+- **Slug:** `wise-analytics`
+- **Repo:** https://github.com/nousviz/plugin-wise-analytics
 - **Auth:** Wise Personal API Token (Bearer)
 - **API:** Wise Platform API, calendar-versioned (`2026Q3` at time of writing)
 - **Direction:** read-only — no route or sync call in this plugin moves money
@@ -53,7 +53,7 @@ Sync runs every 6 hours, incrementally, in the jobs-worker.
 
 ## Setup
 
-1. Install via **Install from Git** using the SSH URL above.
+1. Install via **Install from Git** using the repository URL above.
 2. In Wise: **Your Account → Connect and manage apps → API tokens → Add new
    token**. Complete 2-step verification. Copy the token — Wise shows it once.
 3. NousViz **Settings** tab → paste the token → Save. The save hook probes the
@@ -161,7 +161,7 @@ grep -Eoc 'from\s*"react"' widget/dist/*.js        # 0
 
 ### Testing the search SQL
 
-`src/wise_search.py` is a pure `(filters) -> (sql, params)` function, so the
+`src/wise_analytics_search.py` is a pure `(filters) -> (sql, params)` function, so the
 riskiest SQL in the plugin runs against a throwaway Postgres with no
 credentials, no NousViz runtime and no Wise account:
 
@@ -181,3 +181,7 @@ so the raw pages were scraped to text. `docs-wise-api/scan_wise.py` regenerates
 the token-scope table.
 
 Tag before installing: NousViz pins to the latest semver tag, not to `main`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

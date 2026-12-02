@@ -24,8 +24,8 @@
  *     type: custom
  *     component: WiseSearch
  *     config:
- *       endpoint: "/api/plugins/wise/search"
- *       facets_endpoint: "/api/plugins/wise/search/facets"
+ *       endpoint: "/api/plugins/wise-analytics/search"
+ *       facets_endpoint: "/api/plugins/wise-analytics/search/facets"
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -76,8 +76,8 @@ const inputStyle: Record<string, string> = {
 
 export default function WiseSearch(props: CustomWidgetProps) {
   const config = (props.config ?? {}) as unknown as Config;
-  const endpoint = config.endpoint ?? "/api/plugins/wise/search";
-  const facetsEndpoint = config.facets_endpoint ?? "/api/plugins/wise/search/facets";
+  const endpoint = config.endpoint ?? "/api/plugins/wise-analytics/search";
+  const facetsEndpoint = config.facets_endpoint ?? "/api/plugins/wise-analytics/search/facets";
   const pageSize = config.page_size ?? 50;
 
   const [query, setQuery] = useState("");

@@ -1,5 +1,5 @@
 """
-src/wise_client.py — HTTP client for the Wise Platform API.
+src/wise_analytics_client.py — HTTP client for the Wise Platform API.
 
 Slug-prefixed per G-1: every module under src/ is loaded into the same
 Python process as sibling plugins' modules, so a bare `client.py` would

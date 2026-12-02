@@ -1,7 +1,7 @@
 """
 api/routes.py — HTTP routes for the Wise plugin.
 
-Mounted at /api/plugins/wise/* by the plugin loader. This file must export
+Mounted at /api/plugins/wise-analytics/* by the plugin loader. This file must export
 a `router` variable.
 
 Every data route carries `Depends(_require_analyst)`. The middleware is the
@@ -37,19 +37,19 @@ _SRC_DIR = os.path.join(_PLUGIN_ROOT, "src")
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
-from wise_client import (  # noqa: E402
+from wise_analytics_client import (  # noqa: E402
     DEFAULT_API_VERSION,
     DEFAULT_BASE_URL,
     WiseClient,
     WiseError,
     is_sca_exempt,
 )
-import wise_parsers as P  # noqa: E402
-from wise_search import build_search_query  # noqa: E402
+import wise_analytics_parsers as P  # noqa: E402
+from wise_analytics_search import build_search_query  # noqa: E402
 
 
 router = APIRouter()
-PLUGIN_SLUG = "wise"
+PLUGIN_SLUG = "wise-analytics"
 BASE = f"/plugins/{PLUGIN_SLUG}"
 
 
@@ -599,7 +599,7 @@ def search(
 ) -> dict[str, Any]:
     """Search activities, transfers and statement lines in one pass.
 
-    The SQL is built by src/wise_search.py, which is exercised directly
+    The SQL is built by src/wise_analytics_search.py, which is exercised directly
     against Postgres in the offline harness. This route only executes it.
     """
     count_sql, rows_sql, params = build_search_query(

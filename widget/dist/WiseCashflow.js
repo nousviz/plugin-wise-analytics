@@ -40,7 +40,7 @@ var PAD_BOTTOM = 28;
 var PAD_LEFT = 8;
 function WiseCashflow(props) {
   const config = props.config ?? {};
-  const endpoint = config.endpoint ?? "/api/plugins/wise/cashflow?days=90";
+  const endpoint = config.endpoint ?? "/api/plugins/wise-analytics/cashflow?days=90";
   const title = config.title ?? "Money in vs out";
   const [days, setDays] = useState(null);
   const [loading, setLoading] = useState(true);

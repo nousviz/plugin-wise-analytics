@@ -1,5 +1,5 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# plugin.yaml — wise
+# plugin.yaml — wise-analytics
 #
 # Reads a Wise business account through a Personal API Token and turns
 # balances, activities, transfers and balance statements into NousViz data.
@@ -12,9 +12,9 @@
 # Reference: docs/02-plugin-contract.md in the parent SDK guide.
 # ─────────────────────────────────────────────────────────────────────────────
 
-name: wise
-display_name: Wise
-version: 0.2.0
+name: wise-analytics
+display_name: Wise Analytics
+version: 0.2.1
 description: >
   Search and analyse a Wise business account — find any payment by name,
   reference, amount or date, with multi-currency balances, cashflow, FX
@@ -30,7 +30,7 @@ publisher:
   slug: statsdrone
   name: StatsDrone
 
-repository: git@github.com:statsdroneadmin/plugin-wise.git
+repository: https://github.com/nousviz/plugin-wise-analytics
 
 
 # Long description (Markdown) ─────────────────────────────────────────────────
@@ -62,7 +62,7 @@ long_description: |
 
   ## Setup
 
-  1. Install via "Install from Git" with the SSH URL above.
+  1. Install via "Install from Git" with the repository URL above.
   2. In your Wise business account, go to **Your Account → Connect and
      manage apps → API tokens → Add new token**. Complete 2-step
      verification. Copy the token — Wise shows it only once.
@@ -194,7 +194,7 @@ databases:
 
 navigation:
   - label: Wise
-    path: /plugin/wise
+    path: /plugin/wise-analytics
     icon: Wallet
 
 
@@ -221,7 +221,7 @@ dashboards:
 # 30-minute cap.
 
 sync:
-  script: src/wise_sync.py
+  script: src/wise_analytics_sync.py
   schedule: "0 */6 * * *"
   supports_incremental: true
   execution_mode: async
@@ -246,7 +246,7 @@ actions:
     slot: settings_tab_footer
     style: secondary
     icon: check-circle
-    endpoint: POST /api/plugins/wise/test-connection
+    endpoint: POST /api/plugins/wise-analytics/test-connection
     disabled_when: no_credentials
 
   - id: run_sync
@@ -254,7 +254,7 @@ actions:
     slot: settings_tab_footer
     style: primary
     icon: download
-    endpoint: POST /api/plugins/wise/sync-now
+    endpoint: POST /api/plugins/wise-analytics/sync-now
     confirm: "Run a Wise sync now? The first run backfills your full history and may take several minutes."
     disabled_when: sync_in_progress
 

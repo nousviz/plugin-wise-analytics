@@ -1,9 +1,9 @@
 {
-  "name": "wise-widgets",
+  "name": "wise-analytics-widgets",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
-  "description": "Plugin-shipped React widgets for wise.",
+  "description": "Plugin-shipped React widgets for wise-analytics.",
   "scripts": {
     "build": "./build.sh",
     "typecheck": "tsc --noEmit"

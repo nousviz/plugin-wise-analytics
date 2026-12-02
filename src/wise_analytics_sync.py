@@ -1,5 +1,5 @@
 """
-src/wise_sync.py — Sync script for the Wise plugin.
+src/wise_analytics_sync.py — Sync script for the Wise plugin.
 
 Subclasses BaseSyncScript so every invocation gets a job_runs row,
 heartbeat support and cancel-check support automatically.
@@ -57,7 +57,7 @@ from nousviz_sdk import (
     log_event,
 )
 
-from wise_client import (
+from wise_analytics_client import (
     DEFAULT_API_VERSION,
     DEFAULT_BASE_URL,
     STATEMENT_MAX_WINDOW_DAYS,
@@ -65,10 +65,10 @@ from wise_client import (
     WiseScaRequired,
     is_sca_exempt,
 )
-import wise_parsers as P
+import wise_analytics_parsers as P
 
 
-PLUGIN_SLUG = "wise"
+PLUGIN_SLUG = "wise-analytics"
 
 # Cap on transfer-detail lookups per run. Each is its own HTTP call, so a
 # first sync over a busy account could otherwise fire thousands. The

@@ -58,7 +58,7 @@ var panelStyle = {
 import { jsx, jsxs } from "/api/widget-runtime/react-jsx-runtime.js";
 function WiseFxExposure(props) {
   const config = props.config ?? {};
-  const endpoint = config.endpoint ?? "/api/plugins/wise/fx-exposure";
+  const endpoint = config.endpoint ?? "/api/plugins/wise-analytics/fx-exposure";
   const title = config.title ?? "Currency exposure";
   const [rows, setRows] = useState(null);
   const [reporting, setReporting] = useState("");

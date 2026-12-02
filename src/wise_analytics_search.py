@@ -1,5 +1,5 @@
 """
-src/wise_search.py — builds the cross-record search query.
+src/wise_analytics_search.py — builds the cross-record search query.
 
 Lives here rather than inline in `api/routes.py` for one reason: this is the
 most intricate SQL in the plugin, and as a pure `(filters) -> (sql, params)`

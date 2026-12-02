@@ -28,17 +28,17 @@ sys.path.insert(0, str(_PLUGIN_ROOT / "src"))
 from nousviz_sdk.hooks import HookContext, HookResult
 from nousviz_sdk import get_credential, get_connection_field
 
-from wise_client import (
+from wise_analytics_client import (
     DEFAULT_API_VERSION,
     DEFAULT_BASE_URL,
     WiseClient,
     WiseError,
     is_sca_exempt,
 )
-import wise_parsers as P
+import wise_analytics_parsers as P
 
 
-PLUGIN_SLUG = "wise"
+PLUGIN_SLUG = "wise-analytics"
 
 
 def on_credentials_saved(ctx: HookContext) -> HookResult:

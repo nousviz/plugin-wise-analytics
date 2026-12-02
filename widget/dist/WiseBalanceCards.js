@@ -57,8 +57,8 @@ var panelStyle = {
 import { jsx, jsxs } from "/api/widget-runtime/react-jsx-runtime.js";
 function WiseBalanceCards(props) {
   const config = props.config ?? {};
-  const endpoint = config.endpoint ?? "/api/plugins/wise/balances";
-  const exposureEndpoint = config.exposure_endpoint ?? "/api/plugins/wise/fx-exposure";
+  const endpoint = config.endpoint ?? "/api/plugins/wise-analytics/balances";
+  const exposureEndpoint = config.exposure_endpoint ?? "/api/plugins/wise-analytics/fx-exposure";
   const [balances, setBalances] = useState(null);
   const [exposure, setExposure] = useState(null);
   const [reporting, setReporting] = useState("");

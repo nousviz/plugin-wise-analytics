@@ -60,8 +60,8 @@ var inputStyle = {
 };
 function WiseSearch(props) {
   const config = props.config ?? {};
-  const endpoint = config.endpoint ?? "/api/plugins/wise/search";
-  const facetsEndpoint = config.facets_endpoint ?? "/api/plugins/wise/search/facets";
+  const endpoint = config.endpoint ?? "/api/plugins/wise-analytics/search";
+  const facetsEndpoint = config.facets_endpoint ?? "/api/plugins/wise-analytics/search/facets";
   const pageSize = config.page_size ?? 50;
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");

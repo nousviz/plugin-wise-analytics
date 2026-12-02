@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-import wise_client as W  # noqa: E402
+import wise_analytics_client as W  # noqa: E402
 
 fails: list[str] = []
 

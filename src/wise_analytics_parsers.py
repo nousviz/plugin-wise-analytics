@@ -1,5 +1,5 @@
 """
-src/wise_parsers.py — pure functions that normalise Wise's response shapes.
+src/wise_analytics_parsers.py — pure functions that normalise Wise's response shapes.
 
 Kept separate from the client and the sync so they can be exercised without
 a database, a network or the NousViz runtime. Everything here is a pure

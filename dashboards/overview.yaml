@@ -24,8 +24,8 @@ panels:
     type: custom
     component: WiseBalanceCards
     config:
-      endpoint: "/api/plugins/wise/balances"
-      exposure_endpoint: "/api/plugins/wise/fx-exposure"
+      endpoint: "/api/plugins/wise-analytics/balances"
+      exposure_endpoint: "/api/plugins/wise-analytics/fx-exposure"
 
 
   # ── Headline KPIs ─────────────────────────────────────────────────────────
@@ -65,7 +65,7 @@ panels:
     query: >
       SELECT FLOOR(EXTRACT(EPOCH FROM (now() - MAX(completed_at))) / 60)::bigint AS value
       FROM job_runs
-      WHERE job_id = 'sync:wise' AND status = 'success'
+      WHERE job_id = 'sync:wise-analytics' AND status = 'success'
     fallback_empty: true
 
 
@@ -75,7 +75,7 @@ panels:
     type: custom
     component: WiseCashflow
     config:
-      endpoint: "/api/plugins/wise/cashflow?days=90"
+      endpoint: "/api/plugins/wise-analytics/cashflow?days=90"
       title: "Money in vs out — last 90 days"
 
 
@@ -85,7 +85,7 @@ panels:
     type: custom
     component: WiseFxExposure
     config:
-      endpoint: "/api/plugins/wise/fx-exposure"
+      endpoint: "/api/plugins/wise-analytics/fx-exposure"
       title: "Where your money sits"
 
 

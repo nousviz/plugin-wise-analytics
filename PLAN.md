@@ -1,4 +1,4 @@
-# PLAN.md — plugin-wise
+# PLAN.md — plugin-wise-analytics
 
 The SOP for this plugin. Every change goes through these gates **before** code is
 written:
@@ -279,6 +279,52 @@ match that the user actually typed.
       must not execute
 
 **CHANGELOG stub.** See `CHANGELOG.md` `[Unreleased]`.
+
+---
+
+### v0.2.1 — Rename to wise-analytics
+
+**Ticket.** The authoring kit scaffolds a plugin with slug `<slug>` into a
+repository named `plugin-<slug>`. This repository is `plugin-wise-analytics`
+but the slug was `wise`, so the two did not match. The repository also had no
+`LICENSE` file despite `license: MIT` in the manifest.
+
+**Plan.**
+1. `plugin.yaml` — `name: wise-analytics`, `display_name: Wise Analytics`,
+   navigation path, action endpoints, `sync.script`, `repository`.
+2. `PLUGIN_SLUG` in `api/routes.py`, `hooks/lifecycle.py` and the sync script.
+   The sync job id follows from it (`sync:wise-analytics`); the Overview
+   "Last sync" panel's SQL is updated to match.
+3. Rename `src/wise_*.py` → `src/wise_analytics_*.py` and update imports
+   (G-1: modules carry the slug prefix).
+4. Widget default endpoints and dashboard `config:` endpoints →
+   `/api/plugins/wise-analytics/...`; rebuild `widget/dist`.
+5. Add `LICENSE`.
+6. Unchanged on purpose: table names and the `wise_` prefix, migration
+   filenames, widget component names, the `wise_api` connection name.
+
+The sections above this one were written before the rename and still use the
+old slug and module names.
+
+**Test plan.**
+
+#### Offline
+- [ ] `tests/test_parsers.py` and `tests/test_client.py` pass against the
+      renamed modules
+- [ ] `build_search_query()` returns identical SQL and params before and
+      after the rename
+- [ ] Widget typecheck and build pass; bundle hygiene invariants hold; no
+      `/api/plugins/wise/` path remains in `widget/dist`
+
+#### On a NousViz instance
+- [ ] Install from Git completes; the sidebar entry opens
+      `/plugin/wise-analytics`
+- [ ] `GET /api/plugins/wise-analytics/health-check` reports version `0.2.1`
+- [ ] **Test connection** and **Run sync** work; the run is recorded with job
+      id `sync:wise-analytics`
+- [ ] Overview "Last sync (min ago)" populates after a successful sync
+
+**CHANGELOG stub.** See `CHANGELOG.md` `[0.2.1]`.
 
 ---
 

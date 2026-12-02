@@ -15,6 +15,6 @@ panels:
     type: custom
     component: WiseSearch
     config:
-      endpoint: "/api/plugins/wise/search"
-      facets_endpoint: "/api/plugins/wise/search/facets"
+      endpoint: "/api/plugins/wise-analytics/search"
+      facets_endpoint: "/api/plugins/wise-analytics/search/facets"
       page_size: 50

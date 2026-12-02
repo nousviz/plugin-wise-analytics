@@ -17,7 +17,7 @@
  *     type: custom
  *     component: WiseCashflow
  *     config:
- *       endpoint: "/api/plugins/wise/cashflow?days=90"
+ *       endpoint: "/api/plugins/wise-analytics/cashflow?days=90"
  *       title: "Money in vs out — last 90 days"
  */
 
@@ -44,7 +44,7 @@ const PAD_LEFT = 8;
 
 export default function WiseCashflow(props: CustomWidgetProps) {
   const config = (props.config ?? {}) as unknown as Config;
-  const endpoint = config.endpoint ?? "/api/plugins/wise/cashflow?days=90";
+  const endpoint = config.endpoint ?? "/api/plugins/wise-analytics/cashflow?days=90";
   const title = config.title ?? "Money in vs out";
 
   const [days, setDays] = useState<Day[] | null>(null);

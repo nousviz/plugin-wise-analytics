@@ -16,7 +16,7 @@
  *     type: custom
  *     component: WiseFxExposure
  *     config:
- *       endpoint: "/api/plugins/wise/fx-exposure"
+ *       endpoint: "/api/plugins/wise-analytics/fx-exposure"
  *       title: "Where your money sits"
  */
 
@@ -37,7 +37,7 @@ interface Config {
 
 export default function WiseFxExposure(props: CustomWidgetProps) {
   const config = (props.config ?? {}) as unknown as Config;
-  const endpoint = config.endpoint ?? "/api/plugins/wise/fx-exposure";
+  const endpoint = config.endpoint ?? "/api/plugins/wise-analytics/fx-exposure";
   const title = config.title ?? "Currency exposure";
 
   const [rows, setRows] = useState<ExposureRow[] | null>(null);

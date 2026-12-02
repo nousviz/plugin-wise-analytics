@@ -11,6 +11,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.2.1] — Renamed to wise-analytics
+
+Identity and housekeeping only. No route, schema, sync or search behaviour
+changes.
+
+### Changed
+
+- **Slug `wise` → `wise-analytics`**, display name **Wise Analytics**, so the
+  plugin matches its repository name (`plugin-wise-analytics`). The plugin now
+  mounts at `/plugin/wise-analytics` and `/api/plugins/wise-analytics/*`, and
+  its sync job id is `sync:wise-analytics`.
+- **Python modules renamed** to carry the full slug prefix (G-1):
+  `src/wise_*.py` → `src/wise_analytics_*.py`.
+- **Repository** is now `https://github.com/nousviz/plugin-wise-analytics`.
+- Unchanged: table names and the `wise_` prefix, migration filenames, widget
+  component names, and the `wise_api` connection name.
+
+### Added
+
+- `LICENSE` (MIT), matching the `license:` field already in `plugin.yaml`.
+
+### Upgrade note
+
+NousViz keys the install directory, the route prefix and the stored
+credentials on the slug, so `wise-analytics` is a different plugin from
+`wise`. An instance that installed `wise` should uninstall it and install
+`wise-analytics`, then re-enter the token.
+
+---
+
 ## [0.2.0] — Search
 
 Adds the thing that makes the stored data usable: one search box across every

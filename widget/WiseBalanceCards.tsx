@@ -14,8 +14,8 @@
  *     type: custom
  *     component: WiseBalanceCards
  *     config:
- *       endpoint: "/api/plugins/wise/balances"
- *       exposure_endpoint: "/api/plugins/wise/fx-exposure"
+ *       endpoint: "/api/plugins/wise-analytics/balances"
+ *       exposure_endpoint: "/api/plugins/wise-analytics/fx-exposure"
  */
 
 import { useEffect, useState } from "react";
@@ -45,8 +45,8 @@ interface Config {
 
 export default function WiseBalanceCards(props: CustomWidgetProps) {
   const config = (props.config ?? {}) as unknown as Config;
-  const endpoint = config.endpoint ?? "/api/plugins/wise/balances";
-  const exposureEndpoint = config.exposure_endpoint ?? "/api/plugins/wise/fx-exposure";
+  const endpoint = config.endpoint ?? "/api/plugins/wise-analytics/balances";
+  const exposureEndpoint = config.exposure_endpoint ?? "/api/plugins/wise-analytics/fx-exposure";
 
   // Every hook is declared before any early return. A conditional hook
   // order throws React #310, which in a minified production build blanks
