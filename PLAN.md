@@ -619,7 +619,7 @@ Limits, stated on the Settings description and in the README:
 
 ### v0.5.0 — Say what the data means
 
-**Ticket.** The plugin stores eight tables and 104 columns and describes none
+**Ticket.** The plugin stores eight tables and 105 columns and describes none
 of them. The authoring kit's semantic score (the measure of how well a plugin
 explains its data to an agent or to someone new) is 0 of 100: no `datasets:`
 block, no `semantics.yaml`, no insights, no eval questions. Without them an
@@ -652,7 +652,11 @@ invoices, tags) needs the fields it measures declared somewhere first.
    described, every declared table in `datasets:`, every insight safe on an
    empty install, and each insight's SQL run as written on Postgres.
 
-No code path, table or page changes.
+No table or page changes. One code fix found by the release checks:
+`wise_analytics_home.py` could not be imported on its own since v0.4.0 (it
+relied on the routes having put `src/` on the path first). The installed
+plugin was not affected; the kit's smoke test was. It now adds the path
+itself, as the sync and the routes do.
 
 **Test plan.**
 

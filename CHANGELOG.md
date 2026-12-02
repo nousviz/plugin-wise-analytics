@@ -21,7 +21,7 @@ read it correctly.
 
 - **A description for every table and column.** Each of the eight tables says
   what one row is, what is safe to add up and how it joins to the others. All
-  104 columns are described.
+  105 columns are described.
 - **The traps written down.** A payment is two statement lines (the amount
   and its fee). A conversion shows once on each balance. Amounts in the
   activity feed are display text. Rates exist only towards your reporting
@@ -35,6 +35,12 @@ read it correctly.
   makes, for checking an agent against this plugin.
 - **The context only you can add, declared**: a note on a payment, an
   attached invoice, a tag on a contact. The score built on these comes next.
+
+### Fixed
+
+- **The Home module can be imported on its own.** Since v0.4.0 it relied on
+  the routes having set up the import path first. The installed plugin was
+  not affected, but the authoring kit's smoke test failed on it.
 
 ---
 

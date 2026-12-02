@@ -1,0 +1,184 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# insights.yaml — cards for the host's Insights page.
+#
+# Schema: queries: [{id, label, description, sql, severity, fallback_empty}].
+# A card fires when its SQL returns rows; fallback_empty: true means "no
+# rows" is a quiet pass, not an error.
+#
+# Three rules for every query here:
+#   1. Counts, amounts, currencies and dates only. Never a name, a reference,
+#      a note or a description: the Insights page is outside this plugin's
+#      privacy mode.
+#   2. Amounts stay in their own currency, one row per currency. The
+#      reporting currency is a setting, not something SQL can read.
+#   3. No percent sign anywhere in the SQL (so no LIKE 'FEE-%'): the host may
+#      run the text through a driver that treats it as a parameter marker.
+#      Use left(...) = '...' instead.
+#
+# "Outgoing payment" below is a statement line that is a DEBIT, is not a fee
+# line and is not a conversion. See semantics.yaml, rules.
+# ─────────────────────────────────────────────────────────────────────────────
+
+queries:
+  - id: payments_without_invoice
+    label: Payments with no invoice attached
+    severity: info
+    fallback_empty: true
+    description: >-
+      Outgoing payments in the last 90 days that have no file attached in
+      Wise, per currency, when there are three or more. Attach the invoice on
+      the transaction in Wise and it is picked up on the next sync.
+    sql: |
+      SELECT s.currency,
+             COUNT(*)                              AS payments_missing_invoice,
+             ROUND(SUM(abs(s.amount_value)), 2)    AS amount,
+             to_char(MIN(s.line_date), 'YYYY-MM-DD') AS oldest
+      FROM wise_statement_lines s
+      WHERE s.line_type = 'DEBIT'
+        AND s.detail_type IS DISTINCT FROM 'CONVERSION'
+        AND (s.reference_number IS NULL OR left(s.reference_number, 4) <> 'FEE-')
+        AND s.amount_value IS NOT NULL
+        AND s.line_date >= now() - interval '90 days'
+        AND (jsonb_typeof(s.raw_data#>'{attachment,items}') IS DISTINCT FROM 'array'
+             OR jsonb_array_length(s.raw_data#>'{attachment,items}') = 0)
+      GROUP BY s.currency
+      HAVING COUNT(*) >= 3
+      ORDER BY COUNT(*) DESC, s.currency
+
+  - id: payments_without_note
+    label: Payments nobody has explained
+    severity: info
+    fallback_empty: true
+    description: >-
+      Outgoing payments in the last 90 days with no note saying what they
+      were for, per currency, when there are three or more. A short note in
+      Wise ("commission for the March referral programme") is what lets a
+      report or an agent answer what the money was spent on.
+    sql: |
+      SELECT s.currency,
+             COUNT(*)                              AS payments_missing_note,
+             ROUND(SUM(abs(s.amount_value)), 2)    AS amount,
+             to_char(MIN(s.line_date), 'YYYY-MM-DD') AS oldest
+      FROM wise_statement_lines s
+      WHERE s.line_type = 'DEBIT'
+        AND s.detail_type IS DISTINCT FROM 'CONVERSION'
+        AND (s.reference_number IS NULL OR left(s.reference_number, 4) <> 'FEE-')
+        AND s.amount_value IS NOT NULL
+        AND s.line_date >= now() - interval '90 days'
+        AND NULLIF(btrim(s.raw_data#>>'{attachment,note}'), '') IS NULL
+      GROUP BY s.currency
+      HAVING COUNT(*) >= 3
+      ORDER BY COUNT(*) DESC, s.currency
+
+  - id: idle_balance
+    label: Money sitting idle
+    severity: info
+    fallback_empty: true
+    description: >-
+      Visible balances holding 100 or more of their currency with no
+      statement line for 30 days. Only balances that have a statement are
+      considered, so a profile whose statements Wise blocks never appears.
+    sql: |
+      SELECT b.currency,
+             b.type                                   AS balance_type,
+             ROUND(b.amount_value, 2)                 AS amount,
+             (CURRENT_DATE - MAX(s.line_date)::date)  AS days_idle
+      FROM wise_balances b
+      JOIN wise_statement_lines s ON s.balance_id = b.balance_id
+      WHERE b.visible AND b.amount_value >= 100
+      GROUP BY b.balance_id, b.currency, b.type, b.amount_value
+      HAVING MAX(s.line_date) < now() - interval '30 days'
+      ORDER BY days_idle DESC, b.currency
+
+  - id: costly_conversions
+    label: Conversions that cost more than 1 in 100
+    severity: warning
+    fallback_empty: true
+    description: >-
+      Currencies where the fees on conversions in the last 90 days came to
+      more than 1 per cent of the amount converted. Wise's fee only; larger,
+      less frequent conversions usually cost less per unit.
+    sql: |
+      WITH conv AS (
+        SELECT s.currency,
+               abs(s.amount_value) AS amount,
+               COALESCE((SELECT SUM(abs(f.amount_value))
+                         FROM wise_statement_lines f
+                         WHERE f.balance_id = s.balance_id
+                           AND f.reference_number = 'FEE-' || s.reference_number),
+                        s.fee_value, 0) AS fee
+        FROM wise_statement_lines s
+        WHERE s.detail_type = 'CONVERSION'
+          AND s.line_type = 'DEBIT'
+          AND (s.reference_number IS NULL OR left(s.reference_number, 4) <> 'FEE-')
+          AND s.amount_value IS NOT NULL
+          AND s.line_date >= now() - interval '90 days'
+      )
+      SELECT currency                                            AS converted_from,
+             COUNT(*)                                            AS conversions,
+             ROUND(SUM(amount), 2)                               AS amount_converted,
+             ROUND(SUM(fee), 2)                                  AS fees,
+             ROUND(SUM(fee) / NULLIF(SUM(amount), 0) * 100, 2)   AS fee_per_100
+      FROM conv
+      GROUP BY currency
+      HAVING SUM(amount) > 0 AND SUM(fee) / SUM(amount) > 0.01
+      ORDER BY fee_per_100 DESC, currency
+
+  - id: spending_jump
+    label: Money out is well above the usual
+    severity: warning
+    fallback_empty: true
+    description: >-
+      Currencies where outgoing payments in the last 30 days were more than
+      one and a half times the average of the three 30-day periods before.
+    sql: |
+      WITH out_lines AS (
+        SELECT s.currency, abs(s.amount_value) AS amount,
+               floor(extract(epoch FROM now() - s.line_date) / 2592000)::int AS period
+        FROM wise_statement_lines s
+        WHERE s.line_type = 'DEBIT'
+          AND s.detail_type IS DISTINCT FROM 'CONVERSION'
+          AND (s.reference_number IS NULL OR left(s.reference_number, 4) <> 'FEE-')
+          AND s.amount_value IS NOT NULL
+          AND s.line_date >= now() - interval '120 days'
+          AND s.line_date <= now()
+      )
+      SELECT currency,
+             ROUND(SUM(amount) FILTER (WHERE period = 0), 2)                   AS last_30_days,
+             ROUND(SUM(amount) FILTER (WHERE period BETWEEN 1 AND 3) / 3, 2)   AS usual_30_days
+      FROM out_lines
+      GROUP BY currency
+      HAVING COALESCE(SUM(amount) FILTER (WHERE period BETWEEN 1 AND 3), 0) > 0
+         AND COALESCE(SUM(amount) FILTER (WHERE period = 0), 0)
+             > 1.5 * (SUM(amount) FILTER (WHERE period BETWEEN 1 AND 3) / 3)
+      ORDER BY currency
+
+  - id: statements_blocked
+    label: Wise is holding back statements
+    severity: warning
+    fallback_empty: true
+    description: >-
+      Profiles for which Wise requires its extra security check before it
+      releases statements. Money in, money out, fees and paperwork cannot be
+      shown for them; balances and the activity feed still work.
+    sql: |
+      SELECT COUNT(*) AS profiles_blocked
+      FROM wise_sync_state
+      WHERE left(key, 4) = 'sca:'
+        AND value->>'status' = 'SCA_REQUIRED'
+      HAVING COUNT(*) > 0
+
+  - id: sync_stopped
+    label: Wise has not synced for two days
+    severity: warning
+    fallback_empty: true
+    description: >-
+      The last successful sync finished more than two days ago, so balances
+      and transactions on every page are out of date.
+    sql: |
+      SELECT to_char((value->>'finished_at')::timestamptz, 'YYYY-MM-DD HH24:MI') AS last_finished_utc,
+             ROUND((extract(epoch FROM now() - (value->>'finished_at')::timestamptz) / 86400)::numeric, 1) AS days_ago
+      FROM wise_sync_state
+      WHERE key = 'last_sync'
+        AND value->>'finished_at' IS NOT NULL
+        AND (value->>'finished_at')::timestamptz < now() - interval '2 days'

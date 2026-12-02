@@ -37,10 +37,20 @@ Exercised against a real Postgres by tests/test_home_sql.py.
 
 from __future__ import annotations
 
+import os
+import sys
 from typing import Any
 
-from wise_analytics_privacy import HIDDEN, alias_sql
-from wise_analytics_search import escape_like
+# src/ on sys.path so the sibling modules import cleanly however this file was
+# loaded. The routes add it before importing this module, so the installed
+# plugin never needed it; tooling that imports `src.wise_analytics_home`
+# directly (the kit's smoke test) did, and failed without it.
+_SRC_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+from wise_analytics_privacy import HIDDEN, alias_sql  # noqa: E402
+from wise_analytics_search import escape_like  # noqa: E402
 
 KINDS = ("in", "out", "fx")
 FLAGS = ("file", "note", "nofile", "nonote")

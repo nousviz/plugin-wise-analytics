@@ -36,6 +36,30 @@ Amounts in other currencies use the latest synced rate. Home needs balance
 statements; where Wise does not provide them (see SCA below) it shows balances
 only and says why.
 
+## What the data means
+
+The plugin describes its own data, so the data catalog, the Insights page and
+any agent working on your instance read it correctly.
+
+- `plugin.yaml`, `datasets:` — what each of the eight tables is, what one row
+  is, what is safe to add up and how it joins.
+- `semantics.yaml` — every column, the metrics the pages calculate, and the
+  rules that stop wrong answers: a payment and its fee are two statement
+  lines, a conversion appears once on each balance, the activity feed's
+  amounts are display text, never add across currencies.
+- `insights.yaml` — cards for the Insights page: payments with no invoice,
+  payments with no note, idle money, costly conversions, a jump in spending,
+  statements Wise is holding back, a sync that has stopped. They show counts,
+  amounts and currencies only.
+- `evals/questions.yaml` — questions an agent should get right, with the
+  points a good answer makes.
+
+`semantics.yaml` also lists, under `user_context`, what only you can add: a
+note on a payment saying what it was for, an attached invoice, and (planned)
+a tag on each contact. A payment with a note such as "commission for the
+March referral programme" can be found and totalled later; one without
+cannot.
+
 ## Privacy mode
 
 For showing the plugin to someone else without showing who you pay. Switch it
