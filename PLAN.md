@@ -392,7 +392,99 @@ Settings.
 
 ---
 
-### v0.3.0 — Write actions (not in v0.1.0 or v0.2.0)
+### v0.3.0 — Home tab: balances, money in and out, recent transactions
+
+**Ticket.** Requested by the operator on 2026-12-02: the plugin "looks boring",
+and they expect "a home dashboard with summary of balance" and "recent
+transactions with some toggles and search functionality". A mockup was agreed
+the same day; this ships its shell on real data.
+
+Evidence, from a live install on v0.2.2 (2 profiles, 5 balances, 45 statement
+lines, 24 activities):
+
+- There is no landing page. The page opens on **Search**, an empty box. The
+  balance cards sit on the second tab, with four stat tiles that count rows.
+- The Overview's money in/out is built from the activity feed, and that feed is
+  parsed wrongly: an outgoing "2,500 USD" payment is stored as `2.5` with
+  direction `IN`. Statement lines carry the same payments correctly (signed
+  amount, fee, running balance).
+- Nothing shows a transaction as one thing. With `statement_type: FLAT` a
+  payment is two lines (`TRANSFER-n` and `FEE-TRANSFER-n`) and a conversion is
+  three (`BALANCE-n` debit, `FEE-BALANCE-n`, `BALANCE-n` credit).
+- Wise returns an `attachment` object on a statement line (`note`, `items`, a
+  link to the transaction on wise.com). It is stored in `raw_data` and shown
+  nowhere. One line in 45 has a file; none has a note yet.
+- `wise_balance_history` only starts on the day of the first sync, so a trend
+  from it is empty for months. The statement's running balance goes back to
+  the backfill start.
+
+**Plan.**
+1. `src/wise_analytics_home.py` — SQL builders over statement lines. One
+   "movement" per payment: fee lines are folded into their parent and a
+   conversion is one row (the debit side, with what it became). Money out
+   counts the fee when Wise charged it as its own line.
+2. Routes `GET /home` (reporting-currency total, the last 30 days, each
+   balance with its 90-day running balance, 12 months by month, what needs
+   attention, top recipients) and `GET /transactions` (search, in/out/
+   conversions, currency, has/missing attachment or note, period, paging).
+   Both `Depends(_require_analyst)`, all values parameterised.
+3. `widget/WiseHome.tsx` — the mockup's layout on host theme tokens: summary
+   strip, balance cards, 12-month chart, needs-attention list that filters the
+   table, recipients, transactions table and a detail panel with note and
+   attachment.
+4. `dashboards/home.yaml`, one `navigation:` entry and `frontend.components`
+   entry; Home is first, so it is the landing tab once setup is complete.
+5. `tests/test_home_sql.py` + `tests/seed_home.sql` — invented data covering a
+   flat payment with its fee line, a conversion triple, a deposit, a line with
+   a file and one with a note.
+
+Decisions:
+- Amounts are converted with the latest synced rate into the configured
+  reporting currency, and the page says so. There is one reporting currency;
+  the mockup's currency switch is left out because rates are only synced
+  towards it.
+- No fallback to the activity feed when statements are unavailable (SCA): its
+  amounts are not reliable (above). The page then shows balances and says why
+  the rest is empty.
+- The attached file itself is not available from the API. The page shows that
+  a file exists and links to the transaction on wise.com when Wise supplies
+  the link.
+- Search, Overview and Activity are unchanged.
+
+Not in this ticket: the activity-feed parsing fault, a category per
+transaction, recipient email and bank details, a semantics file.
+
+**Test plan.**
+
+#### Before tagging
+- [ ] `tests/test_home_sql.py` passes on a throwaway Postgres with the two
+      migrations: fee lines never appear as rows; a conversion is one row with
+      its target amount; money out includes the separately charged fee; totals
+      per filter equal a direct sum; search finds by name, reference, note and
+      amount; missing-invoice and missing-note only list outgoing payments;
+      paging; `%` and `_` typed in the search box match literally
+- [ ] Existing harnesses (`test_parsers`, `test_client`, `test_search_sql`) pass
+- [ ] `npm run typecheck`, `./build.sh`, the three bundle hygiene checks
+- [ ] Manifest validator, smoke test, preflight
+- [ ] The page rendered in a browser on real synced data: every section fills;
+      a needs-attention row filters the table; search, each toggle and chip
+      narrow it; a row opens the detail panel; Escape closes it; an account
+      with no statement lines shows balances and the explanation
+
+#### On a NousViz instance
+- [ ] **Update** to v0.3.0; the tab bar is Home · Search · Overview ·
+      Activity · Settings and the page lands on Home
+- [ ] The total equals the sum of the balance cards' converted values
+- [ ] A payment's amount, fee and reference match the same transaction on
+      wise.com
+- [ ] Add a note to a transaction in Wise, run a sync: the note appears in the
+      row and the detail panel
+
+**CHANGELOG stub.** See `CHANGELOG.md` `[0.3.0]`.
+
+---
+
+### Deferred — Write actions (not before the read side is trusted)
 
 Deferred deliberately. Money-movement writes (`balance-movements`,
 `transfers/{id}/payments`, `cancel`, `batch-groups`) are a different risk class
