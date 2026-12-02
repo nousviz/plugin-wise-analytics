@@ -198,6 +198,9 @@ function WiseHome(props) {
   const [history, setHistory] = useState(null);
   const listRef = useRef(null);
   const seq = useRef(0);
+  const [epoch, setEpoch] = useState(0);
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState(null);
   useEffect(() => {
     let cancelled = false;
     window.NousViz.widgets.apiFetch(`${base}/home`).then(async (r) => {
@@ -211,7 +214,7 @@ function WiseHome(props) {
     return () => {
       cancelled = true;
     };
-  }, [base]);
+  }, [base, epoch]);
   useEffect(() => {
     const id = setTimeout(() => setQ(text.trim()), 300);
     return () => clearTimeout(id);
@@ -237,10 +240,28 @@ function WiseHome(props) {
       setTxError(e instanceof Error ? e.message : "Could not load transactions");
       setTxLoading(false);
     });
-  }, [base, q, kind, days, currency, flags]);
+  }, [base, q, kind, days, currency, flags, epoch]);
   useEffect(() => {
     load(0);
   }, [load]);
+  const switchPrivacy = useCallback((on) => {
+    setSwitching(true);
+    setSwitchError(null);
+    window.NousViz.widgets.apiFetch(`${base}/privacy`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on })
+    }).then(async (r) => {
+      if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail ?? `HTTP ${r.status}`);
+      setHome(null);
+      setSelected(null);
+      setHistory(null);
+      setPage(null);
+      setText("");
+      setQ("");
+      setEpoch((n) => n + 1);
+    }).catch((e) => setSwitchError(e instanceof Error ? e.message : "Could not switch privacy mode")).finally(() => setSwitching(false));
+  }, [base]);
   useEffect(() => {
     setHistory(null);
     if (!selected?.who) return;
@@ -303,10 +324,36 @@ function WiseHome(props) {
         ago(home.last_sync_at),
         "."
       ] }),
+      /* @__PURE__ */ jsxs(
+        "button",
+        {
+          type: "button",
+          className: "wh-chip",
+          role: "switch",
+          "aria-checked": home.privacy,
+          "aria-pressed": home.privacy,
+          disabled: switching,
+          onClick: () => switchPrivacy(!home.privacy),
+          title: "Show names as contacts and hide references and notes, for presenting",
+          children: [
+            "Privacy mode: ",
+            switching ? "switching\u2026" : home.privacy ? "on" : "off"
+          ]
+        }
+      ),
       home.unconverted.length > 0 && /* @__PURE__ */ jsxs("span", { className: "wh-small", style: { color: WARN }, children: [
         "Not in the total, no rate synced: ",
         home.unconverted.join(", ")
       ] })
+    ] }),
+    switchError && /* @__PURE__ */ jsxs("div", { className: "wh-small", style: { color: NEGATIVE }, children: [
+      "Could not switch privacy mode: ",
+      switchError
+    ] }),
+    home.privacy && /* @__PURE__ */ jsxs("div", { style: panelStyle, className: "wh-notice", role: "status", children: [
+      /* @__PURE__ */ jsx("strong", { children: "Privacy mode is on." }),
+      " ",
+      /* @__PURE__ */ jsx("span", { className: "wh-muted", children: "Names show as contacts; references, notes and Wise numbers are hidden. Amounts, dates and currencies are real." })
     ] }),
     /* @__PURE__ */ jsxs("section", { className: "wh-summary", "aria-label": "Summary", children: [
       /* @__PURE__ */ jsxs("div", { style: panelStyle, children: [

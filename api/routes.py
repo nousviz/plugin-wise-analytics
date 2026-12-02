@@ -25,7 +25,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 # SDK contract — bare imports on purpose (a try/except ImportError would
 # demote a hard load failure into a silent runtime crash).
@@ -47,6 +47,7 @@ from wise_analytics_client import (  # noqa: E402
 import wise_analytics_parsers as P  # noqa: E402
 from wise_analytics_search import build_search_query  # noqa: E402
 import wise_analytics_home as H  # noqa: E402
+import wise_analytics_privacy as PV  # noqa: E402
 
 
 router = APIRouter()
@@ -152,6 +153,87 @@ def _build_client() -> WiseClient:
         base_url=get_connection_field(PLUGIN_SLUG, "base_url") or DEFAULT_BASE_URL,
         api_version=get_connection_field(PLUGIN_SLUG, "api_version") or DEFAULT_API_VERSION,
     )
+
+
+# ── Privacy mode (v0.4.0) ───────────────────────────────────────────────────
+#
+# See src/wise_analytics_privacy.py. The state is one row in wise_sync_state so
+# the declarative SQL panels can follow the same switch. Every data route below
+# asks `_privacy_salt()` and masks when it answers with a salt.
+
+
+def _privacy_state() -> dict[str, Any]:
+    return _state(PV.STATE_KEY)
+
+
+def _privacy_salt() -> str | None:
+    """The salt when privacy mode is on, else None."""
+    state = _privacy_state()
+    if state.get("on") is True:
+        return str(state.get("salt") or "")
+    return None
+
+
+def _set_privacy(on: bool) -> dict[str, Any]:
+    state = _privacy_state()
+    value = {"on": bool(on), "salt": state.get("salt") or PV.new_salt()}
+    with get_pg_conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO wise_sync_state (key, value, updated_at)
+            VALUES (%s, %s::jsonb, now())
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+            """,
+            (PV.STATE_KEY, json.dumps(value)),
+        )
+        conn.commit()
+    log_event("info", f"Wise privacy mode switched {'on' if on else 'off'}")
+    return value
+
+
+def _privacy_answer(on: bool) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "on": on,
+        "level": "info",
+        "toast": (
+            "Privacy mode is ON. Names show as contacts, references and notes are hidden."
+            if on else
+            "Privacy mode is OFF. Real names, references and notes are shown."
+        ),
+    }
+
+
+@router.get(f"{BASE}/privacy")
+def privacy_get(_: str = Depends(_require_analyst)) -> dict[str, Any]:
+    return {"on": _privacy_salt() is not None}
+
+
+@router.post(f"{BASE}/privacy")
+def privacy_set(body: dict[str, Any] = Body(default={}), _: str = Depends(_require_analyst)) -> dict[str, Any]:
+    """Body: {"on": true|false}."""
+    on = body.get("on")
+    if not isinstance(on, bool):
+        raise HTTPException(status_code=400, detail='Send {"on": true} or {"on": false}.')
+    try:
+        _set_privacy(on)
+    except Exception as exc:
+        log_event("error", "Could not switch Wise privacy mode", detail={"error": str(exc)})
+        raise HTTPException(status_code=500, detail="Could not switch privacy mode.") from exc
+    return _privacy_answer(on)
+
+
+@router.post(f"{BASE}/privacy/toggle")
+def privacy_toggle(_: str = Depends(_require_analyst)) -> dict[str, Any]:
+    """The Settings-tab button: flips the mode and says which way it went."""
+    try:
+        on = _privacy_salt() is None
+        _set_privacy(on)
+    except Exception as exc:
+        log_event("error", "Could not switch Wise privacy mode", detail={"error": str(exc)})
+        return {"ok": False, "toast": f"Could not switch privacy mode: {exc}", "level": "error"}
+    return _privacy_answer(on)
 
 
 # ── Health ──────────────────────────────────────────────────────────────────
@@ -324,10 +406,11 @@ def overview(_: str = Depends(_require_analyst)) -> dict[str, Any]:
      LEFT JOIN wise_sync_state s ON s.key = 'sca:' || p.profile_id::text
         """
     )
+    private = _privacy_salt() is not None
     sca_blocked = [
         {
-            "profile_id": row["profile_id"],
-            "name": row["full_name"],
+            "profile_id": None if private else row["profile_id"],
+            "name": "Profile" if private else row["full_name"],
             "country": row["country_code"],
         }
         for row in sca_rows
@@ -366,6 +449,8 @@ def balances(_: str = Depends(_require_analyst)) -> dict[str, Any]:
       ORDER BY b.amount_value DESC NULLS LAST
         """
     )
+    if _privacy_salt() is not None:
+        rows = [PV.mask_balance(row, i) for i, row in enumerate(rows)]
     return {"balances": rows, "count": len(rows)}
 
 
@@ -494,6 +579,9 @@ def activities(
         """,
         tuple(params) + (limit, offset),
     )
+    salt = _privacy_salt()
+    if salt is not None:
+        rows = [PV.mask_activity(row, salt) for row in rows]
     return {
         "activities": rows,
         "total": (total_row or {}).get("total", 0),
@@ -563,6 +651,9 @@ def transfers(
         (limit, offset),
     )
     total = _one("SELECT count(*) AS total FROM wise_transfers") or {}
+    salt = _privacy_salt()
+    if salt is not None:
+        rows = [PV.mask_transfer(row, salt) for row in rows]
     return {"transfers": rows, "total": total.get("total", 0), "limit": limit, "offset": offset}
 
 
@@ -593,12 +684,16 @@ def _sca_blocked() -> list[dict[str, Any]]:
 def home(_: str = Depends(_require_analyst)) -> dict[str, Any]:
     """Everything the Home tab shows above the transaction list, in one call."""
     rep = _reporting()
-    params = {"rep": rep}
+    params: dict[str, Any] = {"rep": rep}
+    salt = _privacy_salt()
+    private = salt is not None
+    if private:
+        params["salt"] = salt
     try:
-        summary = _one(H.summary_sql(), params) or {}
-        flow = _rows(H.flow_sql(), params)
-        payees = _rows(H.payees_sql(), {**params, "top": 5})
-        balance_rows = _rows(H.balances_sql(), params)
+        summary = _one(H.summary_sql(private), params) or {}
+        flow = _rows(H.flow_sql(private), params)
+        payees = _rows(H.payees_sql(private), {**params, "top": 5})
+        balance_rows = _rows(H.balances_sql(private), params)
         with get_pg_conn() as conn:           # dates are compared below, so not _jsonify'd first
             cur = DictCursor(conn.cursor())
             cur.execute(H.trend_sql(), {"days": 90})
@@ -639,8 +734,12 @@ def home(_: str = Depends(_require_analyst)) -> dict[str, Any]:
         last = b.get("last_date")
         last_day = date.fromisoformat(str(last)[:10]) if last else None
         balances_out.append({
-            "balance_id": b["balance_id"], "currency": b["currency"], "type": b.get("type"),
-            "name": b.get("name"), "amount": amount, "rate": rate, "reporting_value": value,
+            # Wise's balance number identifies the account; in privacy mode
+            # the page gets the card's position instead (it only needs a key).
+            "balance_id": (len(balances_out) + 1 if private else b["balance_id"]),
+            "currency": b["currency"], "type": b.get("type"),
+            "name": (f"Jar {len(balances_out) + 1}" if private and b.get("name") else b.get("name")),
+            "amount": amount, "rate": rate, "reporting_value": value,
             "trend": [{"day": p["day"].isoformat(), "value": float(p["running_balance"])} for p in points],
             "last_date": last, "last_kind": b.get("last_kind"), "last_who": b.get("last_who"),
             "idle_days": (today - last_day).days if last_day else None,
@@ -682,8 +781,10 @@ def home(_: str = Depends(_require_analyst)) -> dict[str, Any]:
         "earliest": summary.get("earliest"),
         "latest": summary.get("latest"),
         "statements_available": not blocked,
-        "blocked_reason": (blocked[0].get("reason") if blocked else None),
+        # The stored reason can be Wise's own error text; not shown in privacy mode.
+        "blocked_reason": (blocked[0].get("reason") if blocked and not private else None),
         "last_sync_at": last_sync.get("finished_at"),
+        "privacy": private,
     }
 
 
@@ -703,11 +804,13 @@ def transactions(
     rep = _reporting()
     totals_sql, rows_sql, params = H.build_transactions_query(
         reporting=rep, q=q, kind=kind, currency=currency, flags=flags,
-        days=days, who=who, limit=limit, offset=offset,
+        days=days, who=who, limit=limit, offset=offset, privacy_salt=_privacy_salt(),
     )
     try:
         totals = _one(totals_sql, params) or {}
         rows = _rows(rows_sql, params)
+        if "salt" in params:
+            rows = [{**row, "balance_id": None} for row in rows]
     except Exception as exc:
         log_event("error", "Wise transactions failed",
                   detail={"error": str(exc), "traceback": traceback.format_exc()})
@@ -721,6 +824,7 @@ def transactions(
         "reporting_currency": rep,
         "limit": limit,
         "offset": offset,
+        "privacy": "salt" in params,
     }
 
 
@@ -761,6 +865,12 @@ def search(
     The SQL is built by src/wise_analytics_search.py, which is exercised directly
     against Postgres in the offline harness. This route only executes it.
     """
+    # Privacy mode: the text box is not applied. Matching the real text and
+    # showing masked rows would still answer "is this name in the account".
+    salt = _privacy_salt()
+    typed = q.strip()
+    if salt is not None:
+        q = ""
     count_sql, rows_sql, params = build_search_query(
         q=q,
         date_from=date_from,
@@ -787,12 +897,16 @@ def search(
             detail="Could not run that search. Check any date filters are YYYY-MM-DD.",
         ) from exc
 
+    if salt is not None:
+        rows = [PV.mask_search(row, salt) for row in rows]
     return {
         "results": rows,
         "total": (total_row or {}).get("total", 0),
         "limit": limit,
         "offset": offset,
         "query": q.strip(),
+        "privacy": salt is not None,
+        "text_ignored": salt is not None and bool(typed),
     }
 
 
@@ -859,10 +973,13 @@ def statements(
         """,
         (limit, offset),
     )
+    salt = _privacy_salt()
+    if salt is not None:
+        rows = [PV.mask_statement(row, salt) for row in rows]
     return {
         "lines": rows,
         "available": not blocked,
-        "blocked_reason": (blocked[0].get("reason") if blocked else None),
+        "blocked_reason": (blocked[0].get("reason") if blocked and salt is None else None),
         "limit": limit,
         "offset": offset,
     }

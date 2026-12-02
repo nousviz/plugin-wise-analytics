@@ -7,15 +7,17 @@ None of these need a Wise account, a NousViz runtime, or credentials.
 | `test_parsers.py` | amount display-string parsing across locales, HTML stripping, timestamp handling, search-text builders | nothing |
 | `test_client.py` | auth header, URL versioning, 401/403/SCA-403 classification, 429 backoff with `Retry-After`, cursor pagination + loop guard, read-only surface | `requests` |
 | `test_search_sql.py` | the full search query against real Postgres — coverage across record types, phrase/exclusion operators, partial words, date and amount ranges, filters, literal wildcards, injection-shaped and malformed input, pagination, relevance ordering | `psycopg2`, Docker |
-| `test_home_sql.py` | the Home-tab queries against real Postgres — a payment and its fee line as one row, a conversion as one row, totals against a direct sum, every filter, search (name, reference, note, amount, literal wildcards, injection-shaped input), paging, the 30-day summary, monthly flow, recipients, balances and the running-balance trend | `psycopg2`, Docker |
+| `test_privacy.py` | privacy mode's alias and row maskers — stable, salted, unique row keys, nothing real left in a masked row | nothing |
+| `test_home_sql.py` | the Home-tab queries against real Postgres — a payment and its fee line as one row, a conversion as one row, totals against a direct sum, every filter, search (name, reference, note, amount, literal wildcards, injection-shaped input), paging, the 30-day summary, monthly flow, recipients, balances and the running-balance trend; then all of it again with privacy mode on (nothing real in any row, the SQL alias equal to the Python one, the five dashboard panels' SQL run as written, on and off) | `psycopg2`, Docker |
 
 ## Running them
 
 ```bash
 python3 -m venv .venv-test
-.venv-test/bin/pip install requests psycopg2-binary
+.venv-test/bin/pip install requests psycopg2-binary pyyaml
 
 .venv-test/bin/python tests/test_parsers.py
+.venv-test/bin/python tests/test_privacy.py
 .venv-test/bin/python tests/test_client.py
 
 # test_search_sql.py needs a throwaway Postgres on :55433

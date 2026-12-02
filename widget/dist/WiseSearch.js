@@ -78,6 +78,7 @@ function WiseSearch(props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [expanded, setExpanded] = useState(null);
+  const [privacy, setPrivacy] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebounced(query);
@@ -120,6 +121,7 @@ function WiseSearch(props) {
       if (cancelled) return;
       setResults(payload?.results ?? []);
       setTotal(payload?.total ?? 0);
+      setPrivacy(payload?.privacy === true);
       setLoading(false);
     }).catch((err) => {
       if (cancelled) return;
@@ -145,10 +147,23 @@ function WiseSearch(props) {
     setPage(0);
   }
   return /* @__PURE__ */ jsxs("div", { style: panelStyle, children: [
+    privacy && /* @__PURE__ */ jsxs(
+      "div",
+      {
+        role: "status",
+        style: { borderLeft: "3px solid hsl(38 80% 48%)", padding: "0.4rem 0.75rem", marginBottom: "0.75rem", fontSize: "0.85rem" },
+        children: [
+          /* @__PURE__ */ jsx("strong", { children: "Privacy mode is on." }),
+          " ",
+          /* @__PURE__ */ jsx("span", { style: { color: T.muted }, children: "Names show as contacts and references are hidden. The text box is not applied while it is on; the date, amount, currency and direction filters still work. Switch it off on the Home tab or in Settings." })
+        ]
+      }
+    ),
     /* @__PURE__ */ jsx(
       "input",
       {
         type: "search",
+        disabled: privacy,
         value: query,
         onChange: (e) => setQuery(e.currentTarget.value),
         placeholder: 'Search payments \u2014 a name, reference, amount, or date. Use "quotes" for an exact phrase, -word to exclude.',

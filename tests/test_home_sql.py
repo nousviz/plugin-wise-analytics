@@ -142,6 +142,99 @@ today = dt.date.today()
 check("value_on: last point on or before", near(H.value_on(trend, today), 1000.00) and near(H.value_on(trend, today - dt.timedelta(days=11)), 2038.40), H.value_on(trend, today - dt.timedelta(days=11)))
 check("value_on: before the series", H.value_on(trend, dt.date(2000, 1, 1)) is None)
 
+# ── Privacy mode (v0.4.0) ────────────────────────────────────────────────────
+import json
+import wise_analytics_privacy as PV
+
+SALT = "0123456789abcdef"
+PRIV = {"rep": "USD", "salt": SALT}
+REAL = ["Northlight", "Studio", "Kestrel", "Juniper", "Marlowe", "Tala", "Reyes", "Halden", "Amazon", "Acme",
+        "INV-4417", "KM-1142", "HOST-1", "Payout", "Contract", "HT-0001", "AWS-MAR", "INV-2291",
+        "sponsorship", "50%_off", "Sent money", "Received money", "Card payment", "Incoming payment",
+        "TRANSFER-5", "BALANCE-6", "REF-77", "wise.com", "javascript"]
+
+def leaks(value):
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    return [r for r in REAL if r in text]
+
+def ptx(**kw):
+    return tx(privacy_salt=SALT, **kw)
+
+ptotals, prows = ptx(limit=200)
+check("privacy: transactions show nothing real", not leaks(prows), leaks(prows))
+check("privacy: same rows, same money", ptotals["total"] == 10 and near(ptotals["net"], float(totals["net"]))
+      and near(ptotals["fees"], float(totals["fees"])), ptotals)
+pby = {r["id"]: r for r in prows}
+north = PV.alias("Northlight Studio OÜ", SALT)
+check("privacy: SQL alias equals the Python alias, accented name included", pby[1001]["who"] == north, (pby[1001]["who"], north))
+check("privacy: a merchant name is a contact too", pby[1]["who"] == PV.alias("Amazon Web Services", SALT), pby[1]["who"])
+check("privacy: one name, one contact", pby[1005]["who"] == pby[1011]["who"] == PV.alias("Juniper Analytics Inc", SALT), (pby[1005]["who"], pby[1011]["who"]))
+check("privacy: a conversion has a plain label, not a contact", pby[1007]["who"] == "EUR to USD", pby[1007]["who"])
+check("privacy: reference, note, link, number", pby[1001]["reference"] == "Hidden" and pby[1003]["note"] == "Hidden"
+      and pby[1012]["note"] is None and pby[1001]["wise_link"] is None and pby[1001]["reference_number"] == "TRANSFER-•••"
+      and pby[1001]["description"] is None, pby[1001])
+check("privacy: amounts and paperwork flags are real", near(pby[1001]["total"], 648.20) and near(pby[1001]["target_value"], 705)
+      and pby[1001]["file_count"] == 1 and pby[1001]["target_currency"] == "USD")
+
+for term, want in [("northlight", 0), ("INV-4417", 0), ("sponsorship", 0), ("juniper", 0), ("TRANSFER-501", 0),
+                   (north, 1), (north.lower(), 1), ("648.20", 1), ("conversion", 1), ("hidden", 9)]:
+    t, r = ptx(q=term)
+    check(f"privacy: search {term!r}", t["total"] == want, f"{t['total']} != {want}")
+t, r = ptx(who="Juniper Analytics Inc"); check("privacy: filtering by a real name finds nothing", t["total"] == 0, t["total"])
+t, r = ptx(who=PV.alias("Juniper Analytics Inc", SALT)); check("privacy: filtering by the contact finds its rows", t["total"] == 2, t["total"])
+t, r = ptx(flags="nofile,nonote"); check("privacy: paperwork filters unchanged", t["total"] == 4, t["total"])
+
+ps = q(H.summary_sql(True), PRIV)[0]
+check("privacy: summary numbers unchanged", all(ps[k] == s[k] for k in s if k not in ("earliest", "latest")), {k: (ps[k], s[k]) for k in s if ps[k] != s[k]})
+ppay = q(H.payees_sql(True), {**PRIV, "top": 5})
+check("privacy: recipients are contacts, same totals", not leaks(ppay) and all(x["who"].startswith("Contact ") for x in ppay)
+      and [float(x["total"]) for x in ppay] == [float(x["total"]) for x in pay], ppay)
+pbal = q(H.balances_sql(True), PRIV)
+check("privacy: balances show nothing real", not leaks(pbal), leaks(pbal))
+check("privacy: flow unchanged", q(H.flow_sql(True), PRIV) == flow)
+other = tx(privacy_salt="ffffffffffffffff", limit=200)[1]
+check("privacy: another salt, other contacts", {r["id"]: r["who"] for r in other}[1001] != north)
+
+# --- The declarative panels: NousViz runs their SQL as written, so run it here.
+try:
+    import yaml
+except ModuleNotFoundError:
+    yaml = None
+    print("note: pyyaml not installed — the dashboard panel checks were skipped")
+if yaml:
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    panels = []
+    for name in ("activity", "overview"):
+        spec = yaml.safe_load(open(os.path.join(root, "dashboards", f"{name}.yaml")))
+        panels += [(name, p["id"], p["query"]) for p in spec["panels"] if "privacy" in (p.get("query") or "")]
+    check("five panels follow the switch", len(panels) == 5, [p[1] for p in panels])
+
+    def run_panels(state):
+        out = {}
+        cur = conn.cursor()
+        cur.execute("INSERT INTO wise_profiles (profile_id, type, full_name) VALUES (7, 'BUSINESS', 'Northlight Holdings') ON CONFLICT DO NOTHING")
+        cur.execute("DELETE FROM wise_sync_state WHERE key = 'privacy'")   # whatever an earlier run left
+        if state is not None:
+            cur.execute("INSERT INTO wise_sync_state (key, value) VALUES ('privacy', %s::jsonb)", (json.dumps(state),))
+        for dash, pid, sql in panels:
+            cur.execute(sql)                      # no parameters: exactly as NousViz runs it
+            cols = [d[0] for d in cur.description]
+            out[pid] = [dict(zip(cols, r)) for r in cur.fetchall()]
+        conn.rollback()
+        return out
+
+    on = run_panels({"on": True, "salt": SALT})
+    check("panels, mode on: nothing real", not leaks(on), leaks(on))
+    check("panels, mode on: rows are still there", len(on["statement_lines"]) == 15 and len(on["recent_activity"]) == 4, {k: len(v) for k, v in on.items()})
+    check("panels, mode on: activity title is the same contact as everywhere", on["recent_activity"][0]["description"].startswith("Contact ")
+          and PV.alias("Amazon Web Services", SALT) in {r["description"] for r in on["recent_activity"]}, [r["description"] for r in on["recent_activity"]])
+    check("panels, mode on: profile is generic", {r["profile"] for r in on["statement_status"]} == {"Profile"}, on["statement_status"])
+    for label, state in (("off", {"on": False, "salt": SALT}), ("never switched", None)):
+        res = run_panels(state)
+        text = {k: json.dumps(v, ensure_ascii=False, default=str) for k, v in res.items()}
+        check(f"panels, mode {label}: real text shown", "Amazon" in text["recent_activity"] and "Northlight" in text["statement_lines"]
+              and "KM-1142" in text["statement_lines"] and "Northlight Holdings" in text["statement_status"], label)
+
 if fails:
     print(f"FAIL ({len(fails)}):")
     for f in fails: print("  -", f)

@@ -36,6 +36,34 @@ Amounts in other currencies use the latest synced rate. Home needs balance
 statements; where Wise does not provide them (see SCA below) it shows balances
 only and says why.
 
+## Privacy mode
+
+For showing the plugin to someone else without showing who you pay. Switch it
+on from the top of **Home**, or with **Privacy mode on / off** on the
+**Settings** tab.
+
+| With it on | You see |
+|---|---|
+| Names of people and companies | `Contact 7F3A` — the same contact on every page, so totals per recipient and filters still make sense |
+| References and notes | `Hidden` |
+| Wise transaction numbers | the kind with the digits blanked (`TRANSFER-••••`) |
+| Link to the transaction on wise.com | removed |
+| Profile and jar names, Wise's balance and profile numbers | generic or removed |
+| Amounts, dates, currencies, fees, rates | unchanged |
+
+The masking is done on the server, so with the mode on the real names are not
+sent to the browser. Searching Home's transactions for a real name finds
+nothing; searching for `Contact 7F3A` finds that contact. On the Search tab
+the text box is not applied while the mode is on.
+
+What it does not do:
+
+- It covers this plugin's pages (Home, Search, Overview, Activity). The stored
+  data is unchanged, so anything else that reads the tables — a custom
+  dashboard, SQL, an export, an AI agent — still sees the real names.
+- It is not access control. Anyone who can open the plugin can switch it off.
+- It does not hide amounts or balances.
+
 ## Search
 
 One box across every transaction, transfer and statement line — the same

@@ -14,7 +14,7 @@
 
 name: wise-analytics
 display_name: Wise Analytics
-version: 0.3.0
+version: 0.4.0
 description: >
   Search and analyse a Wise business account — find any payment by name,
   reference, amount or date, with multi-currency balances, cashflow, FX
@@ -274,6 +274,17 @@ actions:
     endpoint: POST /api/plugins/wise-analytics/sync-now
     confirm: "Run a Wise sync now? The first run backfills your full history and may take several minutes."
     disabled_when: sync_in_progress
+
+  # Privacy mode (v0.4.0): for showing the plugin to someone else. Names show
+  # as "Contact 7F3A", references and notes as "Hidden"; amounts stay. The
+  # same switch is at the top of the Home tab. It covers this plugin's pages
+  # only, and anyone who can open the plugin can switch it off.
+  - id: privacy_toggle
+    label: Privacy mode on / off
+    slot: settings_tab_footer
+    style: secondary
+    icon: eye-off
+    endpoint: POST /api/plugins/wise-analytics/privacy/toggle
 
 
 # Setup checklist ─────────────────────────────────────────────────────────────
