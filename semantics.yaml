@@ -1,0 +1,515 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# semantics.yaml — what this plugin's data MEANS.
+#
+# The `datasets:` block in plugin.yaml says what each table is. This file goes
+# deeper: every column, the metrics the pages calculate, and the context an
+# agent needs to answer questions without guessing.
+#
+# Scored by the authoring kit's scripts/semantic-score.py and kept complete by
+# tests/test_semantics.py. Every name and figure used as an example in this
+# file is made up.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Shared columns ───────────────────────────────────────────────────────────
+# These mean the same thing in every table they appear in. Described once.
+
+columns:
+  profile_id: >-
+    Wise's numeric id for the profile the row belongs to. Joins to
+    wise_profiles.profile_id. An account usually has one personal profile and
+    may have one or more business profiles; keep them apart unless asked for
+    a combined figure.
+  balance_id: >-
+    Wise's numeric id for one balance account. Joins to
+    wise_balances.balance_id. One currency can have several balances (the
+    spendable one plus any Jars), so balance_id, not currency, identifies a
+    balance.
+  currency: >-
+    ISO 4217 code of the balance the row belongs to (USD, EUR, GBP). Every
+    amount on the row is in this currency unless the column says otherwise.
+    Never add amounts across different currencies.
+  raw_data: >-
+    The record exactly as Wise's API returned it, kept so a field Wise adds
+    later is not lost. Contains everything Wise sent, including names and
+    bank account details of the other party. Read named columns first; reach
+    into raw_data only for a field that has no column, and treat it as
+    confidential.
+  synced_at: >-
+    When this plugin last wrote the row (UTC). Bookkeeping only. Never use it
+    as the date something happened; use line_date, created_on or as_of_date.
+  search_text: >-
+    Every searchable word of the record in one lower-case string: names,
+    references, descriptions, amounts and the date written several ways.
+    Written by the sync for the Search tab. Contains confidential text; do
+    not show it.
+  search_tsv: >-
+    Full-text index generated from search_text (Postgres tsvector, 'simple'
+    configuration, no stemming). Query it with @@ and a tsquery; it holds
+    nothing that search_text does not.
+
+# ── Tables ───────────────────────────────────────────────────────────────────
+
+tables:
+  wise_profiles:
+    columns:
+      public_id: >-
+        Wise's public identifier for the profile, a text id used in some
+        newer endpoints. Not used for joins inside this plugin.
+      user_id: Wise's numeric id for the person who owns the login. Several profiles share one.
+      type: PERSONAL or BUSINESS.
+      full_name: >-
+        The person's name on a personal profile. Empty on a business profile.
+        Confidential.
+      business_name: >-
+        The registered business name on a business profile. Empty on a
+        personal profile. Confidential.
+      email: The email address on the profile. Confidential; never show it.
+      country_code: >-
+        Two-letter country the profile is registered in. Wise lets statements
+        be read with a token alone only for some countries; for the rest it
+        requires its extra security check and wise_statement_lines stays
+        empty for that profile.
+      current_state: >-
+        Wise's own state for the profile: VISIBLE, HIDDEN or DEACTIVATED.
+        Leave out DEACTIVATED profiles unless asked.
+      created_on: When the profile was opened at Wise (UTC).
+
+  wise_balances:
+    columns:
+      type: >-
+        STANDARD is the spendable balance for a currency, one per currency.
+        SAVINGS is a Jar, money set aside; several Jars can share a currency.
+      name: The name given to a Jar. Empty for a STANDARD balance.
+      investment_state: >-
+        NOT_INVESTED for plain cash, or a state such as INVESTED when the
+        balance is held in one of Wise's interest or stocks products.
+      amount_value: >-
+        Money available to spend from this balance right now, in the row's
+        currency.
+      reserved_value: >-
+        Money held back for payments already authorised but not yet settled,
+        such as a pending card payment. Not available to spend.
+      cash_value: >-
+        The cash part of the balance. Equal to amount_value unless the
+        balance is invested.
+      total_worth_value: >-
+        Everything the balance is worth: cash plus any invested part at its
+        current value. The figure to use for "how much do I have".
+      visible: >-
+        False when the balance is hidden in the Wise app. Filter on visible
+        to match what the account holder sees.
+      creation_time: When the balance was opened (UTC).
+      modification_time: >-
+        When Wise last changed the balance record (UTC). Not the date of the
+        last movement; for that take the latest wise_statement_lines.line_date
+        for the balance.
+
+  wise_balance_history:
+    columns:
+      as_of_date: >-
+        The UTC day the snapshot was taken. With balance_id it is the key:
+        one row per balance per day, and the last sync of the day overwrites
+        earlier ones.
+      type: STANDARD or SAVINGS, copied from the balance on that day.
+      amount_value: >-
+        Money available in the balance at the last sync of that day, in the
+        row's currency. A level: never sum it across days.
+      total_worth_value: >-
+        Total worth of the balance at the last sync of that day. A level:
+        never sum it across days.
+      recorded_at: When the snapshot row was last written (UTC).
+
+  wise_activities:
+    columns:
+      activity_id: >-
+        Wise's id for the activity, an opaque text string. The key of this
+        table. Not a number and not the transfer id.
+      type: >-
+        What kind of event it is, in Wise's words: TRANSFER, CARD_PAYMENT,
+        BALANCE_DEPOSIT and others. Wise adds types over time.
+      status: >-
+        Where the event stands: COMPLETED, IN_PROGRESS, CANCELLED,
+        REQUIRES_ATTENTION and others. Count only COMPLETED as money that
+        moved.
+      title: >-
+        The headline Wise shows for the event, with HTML removed. Usually
+        names the other party. Confidential.
+      description: >-
+        The second line Wise shows, with HTML removed, such as "Sent" or a
+        date. May be empty.
+      primary_amount_raw: >-
+        The amount exactly as Wise displays it, a text string with the
+        currency ("1,250.00 USD"). Kept so a parsing mistake can be seen.
+      primary_amount: >-
+        primary_amount_raw turned into a number. Not reliable: amounts with a
+        thousands separator can be parsed wrongly. Do not total it; use
+        wise_statement_lines.
+      primary_currency: The currency code read from primary_amount_raw.
+      secondary_amount_raw: >-
+        A second amount as Wise displays it, present when the event involved
+        two currencies (what arrived on the other side). Text.
+      secondary_amount: secondary_amount_raw as a number, with the same caveat as primary_amount.
+      secondary_currency: The currency code read from secondary_amount_raw.
+      direction: >-
+        IN, OUT or NEUTRAL, worked out by the sync from the displayed amount.
+        Not reliable in this version: outgoing events can be marked IN. Use
+        wise_statement_lines.line_type for direction.
+      resource_type: >-
+        The kind of record the activity points to at Wise, such as TRANSFER
+        or CARD_TRANSACTION.
+      resource_id: >-
+        The id of that record, as text. When type is TRANSFER it equals
+        wise_transfers.transfer_id.
+      created_on: When the event happened (UTC). The date to use for this table.
+      updated_on: When Wise last changed the event, for example when it completed (UTC).
+
+  wise_transfers:
+    columns:
+      transfer_id: >-
+        Wise's numeric id for the transfer. The key of this table. It is the
+        number after TRANSFER- in wise_statement_lines.reference_number.
+      status: >-
+        Wise's transfer status: outgoing_payment_sent means it was paid out;
+        others include processing, funds_refunded, cancelled and
+        bounced_back. Count only outgoing_payment_sent as paid.
+      reference: >-
+        The reference typed when the transfer was made, which the recipient
+        sees on their statement, often an invoice number. Confidential.
+      source_currency: The currency the money left in.
+      source_value: >-
+        What was sent, in source_currency. Do not add it to target_value.
+      target_currency: The currency the recipient received.
+      target_value: What the recipient received, in target_currency.
+      rate: >-
+        The exchange rate applied, target per one unit of source. 1 when both
+        currencies are the same.
+      fee_value: >-
+        The fee Wise charged for the transfer, in fee_currency, when Wise
+        reports it on the transfer. Often empty; the statement's FEE- line is
+        the dependable source for fees.
+      fee_currency: The currency of fee_value.
+      target_account_id: >-
+        Wise's numeric id for the recipient's saved account. The same
+        recipient keeps the same id across transfers, so it is the stable way
+        to group payments to one recipient.
+      recipient_name: >-
+        The recipient's name as saved at Wise. Confidential. Spelling can
+        vary between transfers; group on target_account_id when it is set.
+      quote_id: Wise's id for the quote the transfer was made from. Bookkeeping.
+      created_on: When the transfer was set up (UTC). The date to use for this table.
+      finished_on: >-
+        When the transfer finished: paid out, cancelled or refunded (UTC).
+        Empty while it is in progress.
+
+  wise_statement_lines:
+    columns:
+      id: This plugin's own row number. Carries no meaning outside the table.
+      reference_number: >-
+        Wise's identifier for the line, and how lines of one movement are
+        tied together. TRANSFER-<n> is a payment sent; FEE-TRANSFER-<n> is
+        that payment's fee on its own line. BALANCE-<n> is one half of a
+        conversion and appears once on each of the two balances;
+        FEE-BALANCE-<n> is its fee. Other prefixes exist for card payments
+        and deposits. When Wise sends none, the sync builds a stable one from the line's
+        content. Unique within a balance, not across balances.
+      line_type: >-
+        CREDIT for money arriving in the balance, DEBIT for money leaving it.
+        The dependable direction field.
+      line_date: >-
+        When the line was booked (UTC). The date to use for money in, money
+        out and fees.
+      amount_value: >-
+        The line's amount in the row's currency, signed as Wise sends it:
+        negative for money leaving the balance. With FLAT statements (the
+        default) it excludes the fee. Use abs(amount_value) with line_type.
+      amount_currency: >-
+        The currency of amount_value as Wise states it on the line. The same
+        as currency.
+      fee_value: >-
+        The total fee Wise attributes to the line, in fee_currency. With FLAT
+        statements the same fee also appears as its own FEE- line, so count
+        one or the other, never both.
+      fee_currency: The currency of fee_value.
+      running_balance_value: >-
+        What the balance held after this line, in the row's currency. The
+        last one of a day is the balance at the end of that day, which gives
+        balance history further back than wise_balance_history reaches.
+      exchange_rate: >-
+        The rate applied when the line converted money, otherwise empty.
+      detail_type: >-
+        What the line is, in Wise's words: TRANSFER, CONVERSION, DEPOSIT,
+        MONEY_ADDED, CARD and others. CONVERSION marks both
+        halves of a conversion between your own balances.
+      description: >-
+        Wise's one-line description of the line, with HTML removed, such as
+        "Sent money to" followed by a name. Confidential.
+      merchant_name: The merchant's name on a card payment. Empty otherwise.
+      payment_reference: >-
+        The reference on the payment, as typed by whoever sent it, often an
+        invoice number. Confidential.
+
+  wise_rates:
+    columns:
+      source_currency: The currency converted from. A currency you hold a balance in.
+      target_currency: >-
+        The currency converted to. Always the reporting currency chosen in
+        Settings at the time of the sync.
+      rate_date: The UTC day the rate was recorded.
+      rate: >-
+        Units of target_currency for one unit of source_currency on that day.
+        Multiply an amount in source_currency by it. A mid-market rate from
+        Wise, not the rate of any particular conversion.
+      fetched_at: When the rate row was written (UTC).
+
+  wise_sync_state:
+    columns:
+      key: >-
+        What the entry is about. last_sync; activities:<profile_id>;
+        statement:<balance_id>; sca:<profile_id>; privacy.
+      value: >-
+        The entry as JSON. sca:<profile_id> holds status OK or SCA_REQUIRED
+        (Wise's extra security check blocks statements for that profile).
+        last_sync holds finished_at and rows_written. privacy holds on (true
+        or false) and the salt used to make aliases.
+      updated_at: When the entry was last written (UTC).
+
+# ── Metrics ──────────────────────────────────────────────────────────────────
+# What the pages calculate. `movements` below means statement lines with FEE-
+# lines and the CREDIT half of conversions left out (see rules).
+
+metrics:
+  total_funds:
+    label: Total funds
+    definition: >-
+      Everything held across visible balances, expressed in the reporting
+      currency.
+    source: Calculated by this plugin from wise_balances and wise_rates.
+    formula: >-
+      SUM(total_worth_value * rate_to_reporting) over wise_balances WHERE
+      visible, where rate_to_reporting is 1 for the reporting currency and
+      otherwise the latest wise_rates.rate for the balance's currency
+  money_in:
+    label: Money in
+    definition: >-
+      Money that arrived from outside the account in a period. Conversions
+      between your own balances are not money in.
+    source: Calculated by this plugin from wise_statement_lines.
+    formula: >-
+      SUM(abs(amount_value)) over movements WHERE line_type = 'CREDIT' AND
+      detail_type IS DISTINCT FROM 'CONVERSION', per currency
+  money_out:
+    label: Money out
+    definition: >-
+      Money that left the account in a period, fees included. Conversions
+      between your own balances are not money out.
+    source: Calculated by this plugin from wise_statement_lines.
+    formula: >-
+      SUM(abs(amount_value) + fee) over movements WHERE line_type = 'DEBIT'
+      AND detail_type IS DISTINCT FROM 'CONVERSION', per currency, where fee
+      is the movement's FEE- line
+  net_flow:
+    label: Net flow
+    definition: Money in minus money out for the same period and currency.
+    source: Calculated by this plugin.
+    formula: money_in - money_out
+  fees_paid:
+    label: Fees paid
+    definition: What Wise charged in a period, across payments and conversions.
+    source: Calculated by this plugin from wise_statement_lines.
+    formula: >-
+      SUM(abs(amount_value)) WHERE reference_number starts with 'FEE-', plus
+      fee_value of movements that have no FEE- line, per currency
+  conversion_cost:
+    label: Cost of converting
+    definition: >-
+      Fees on conversions as a share of the amount converted. Wise's own fee
+      only; it does not measure the rate against any benchmark.
+    source: Calculated by this plugin from wise_statement_lines.
+    formula: >-
+      SUM(fee) / NULLIF(SUM(abs(amount_value)), 0) over movements WHERE
+      detail_type = 'CONVERSION' AND line_type = 'DEBIT', in one currency
+  payments_without_invoice:
+    label: Payments with no invoice attached
+    definition: >-
+      Outgoing payments that have no file attached in Wise. The paperwork an
+      accountant will ask for.
+    source: Calculated by this plugin from wise_statement_lines.raw_data.
+    formula: >-
+      COUNT(*) over outgoing movements WHERE
+      jsonb_array_length(raw_data#>'{attachment,items}') is 0 or missing
+  payments_without_note:
+    label: Payments with no note
+    definition: Outgoing payments that carry no note saying what they were for.
+    source: Calculated by this plugin from wise_statement_lines.raw_data.
+    formula: >-
+      COUNT(*) over outgoing movements WHERE
+      btrim(raw_data#>>'{attachment,note}') is empty or missing
+  days_idle:
+    label: Days idle
+    definition: >-
+      Days since the last statement line on a balance that still holds
+      money.
+    source: Calculated by this plugin.
+    formula: CURRENT_DATE - MAX(line_date)::date per balance_id
+
+# ── What only the account holder can add ─────────────────────────────────────
+# The plugin can describe its columns perfectly and still not know what a
+# payment was for. These are the fields the account holder fills in. A score
+# built on them (how much of the money that left is explained) is planned.
+
+user_context:
+  - id: payment_note
+    label: A note saying what the payment was for
+    applies_to: Outgoing payments (movements with line_type DEBIT that are not conversions)
+    added_in: Wise, on the transaction, under Note
+    read_from: wise_statement_lines.raw_data#>>'{attachment,note}'
+    counts_when: The note has at least three words
+    example: Commission for the partner referral programme, March
+  - id: attached_invoice
+    label: An invoice or receipt attached
+    applies_to: Outgoing payments
+    added_in: Wise, on the transaction, under Attachments
+    read_from: jsonb_array_length(wise_statement_lines.raw_data#>'{attachment,items}')
+    counts_when: At least one file is attached
+    example: The supplier's invoice as a PDF
+  - id: contact_tag
+    label: What the other party is to you
+    applies_to: Each recipient and sender
+    added_in: This plugin (planned). Wise's own categories are not in its API.
+    read_from: Not stored yet
+    counts_when: A tag such as client, contractor or supplier is set
+    example: contractor
+
+# ── Context ──────────────────────────────────────────────────────────────────
+
+entities:
+  profile: >-
+    One identity at Wise: a person, or a business. A login can hold several.
+    Balances, activities and statements all belong to a profile.
+  balance: >-
+    One pot of money in one currency. The STANDARD balance is the one you
+    spend from; a Jar (type SAVINGS) is money set aside. A currency can have
+    one STANDARD balance and several Jars.
+  statement line: >-
+    One entry on a balance's statement. The unit of wise_statement_lines and
+    the accounting record of what happened to the balance.
+  movement: >-
+    One thing that happened to your money: a payment out, money received, or
+    a conversion. It is one or more statement lines: the amount, its fee
+    line, and for a conversion a line on each of the two balances.
+  conversion: >-
+    Moving money from one of your own balances to another in a different
+    currency. Nothing enters or leaves the account apart from the fee.
+  transfer: >-
+    A payment sent to a recipient through Wise. Appears as a row in
+    wise_transfers, an activity of type TRANSFER, and a TRANSFER- statement
+    line. One event, three records.
+  activity: >-
+    An entry in the feed the Wise app shows. Good for status and for what
+    the other party is called; not a source of amounts.
+  contact: >-
+    The other party to a movement: who you paid or who paid you. Identified
+    by name on the statement line and by target_account_id on a transfer.
+
+rules:
+  - Total money only from wise_statement_lines. The activity feed's amounts
+    are parsed from display text and can be wrong, and its direction is
+    unreliable.
+  - Never add amounts across currencies. Group by currency, or convert each
+    amount with the latest wise_rates.rate to the reporting currency first.
+  - A payment and its fee are separate lines. Leave out lines whose
+    reference_number starts with FEE- when counting movements, and add the
+    fee back from that line when the question is what a payment cost.
+  - Take a fee from the FEE- line when one exists, otherwise from fee_value.
+    Never add both.
+  - A conversion appears on two balances with the same reference_number.
+    Count it once (the DEBIT), and never as money in or money out.
+  - The same transfer is in wise_transfers, wise_activities and
+    wise_statement_lines. Pick one table for a count; do not union them.
+  - wise_balances is now; wise_balance_history is a level per day. Never sum
+    either across days.
+  - An empty wise_statement_lines for a profile usually means Wise's extra
+    security check blocks it (wise_sync_state key sca:<profile_id> with
+    status SCA_REQUIRED), not that there were no transactions.
+  - Before showing a name, reference, note or description, read
+    wise_sync_state where key is privacy. When value.on is true, replace
+    names with an alias and leave references and notes out, as the plugin's
+    own pages do.
+  - Use line_date, created_on or as_of_date for when something happened.
+    synced_at and fetched_at are when the plugin wrote the row.
+
+glossary:
+  Jar: A SAVINGS balance at Wise. Money set aside, in one currency.
+  SCA: >-
+    Strong customer authentication, Wise's extra security check. For
+    profiles in most countries Wise will not release statements to a token
+    without it, so this plugin has no statement lines for them.
+  FLAT statement: >-
+    The statement format this plugin asks for by default: each fee on its
+    own line. COMPACT folds the fee into the transaction line.
+  reporting currency: >-
+    The single currency chosen in Settings to express totals in. Rates are
+    stored only towards it.
+  mid-market rate: >-
+    The rate halfway between buy and sell on the currency markets. What
+    wise_rates holds.
+  movement: A payment out, money received or a conversion; see entities.
+  privacy mode: >-
+    A switch that makes the plugin's pages show aliases instead of names and
+    hide references and notes. It changes what is shown, not what is stored.
+  paperwork: >-
+    The note and the attached invoice on a payment. What an accountant asks
+    for at year end.
+
+sensitive:
+  - >-
+    The Wise API token lives in NousViz's encrypted credentials store. It is
+    never in these tables, the repo or .env. Never echo it.
+  - >-
+    Names of people and businesses: wise_profiles.full_name and
+    business_name, wise_transfers.recipient_name, wise_activities.title,
+    wise_statement_lines.description and merchant_name. Personal data about
+    third parties. Do not publish, and honour privacy mode.
+  - >-
+    wise_profiles.email, and the bank account details of the other party
+    inside raw_data (account numbers, IBANs, addresses). Never show these,
+    whatever privacy mode is set to.
+  - >-
+    References and notes (wise_transfers.reference,
+    wise_statement_lines.payment_reference, raw_data attachment note) can
+    hold invoice numbers and commercial detail.
+  - >-
+    search_text repeats all of the above in one column. Search with it; do
+    not display it.
+  - >-
+    Privacy mode masks the plugin's own pages. A direct query on these
+    tables returns the real values, so an agent must apply the rule above
+    itself.
+
+not_in_this_data:
+  - >-
+    The attached files themselves. The plugin knows how many files a payment
+    has and holds a link to it on wise.com; the invoices stay at Wise.
+  - >-
+    Wise's own categories and labels on transactions. They are not in the
+    API, which is why a tag on a contact has to be added in NousViz.
+  - >-
+    Statement lines for profiles where Wise requires its extra security
+    check. For those profiles only balances, the activity feed and transfers
+    are available.
+  - >-
+    Balance history before the plugin's first sync, and for any day no sync
+    ran. Running balances on statement lines fill part of that gap.
+  - >-
+    Anything older than the first sync's backfill window (365 days unless
+    changed in Settings).
+  - >-
+    Exchange rates between two currencies when neither is the reporting
+    currency, rates for days no sync ran, and the rate you would have got
+    elsewhere.
+  - >-
+    Card numbers, account details of your own Wise account, and anything in
+    another bank. This is Wise only.
+  - >-
+    What a payment was for, unless the account holder wrote a note or
+    attached an invoice. See user_context.

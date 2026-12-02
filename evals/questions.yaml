@@ -1,0 +1,67 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# evals/questions.yaml — questions an agent on a NousViz instance should get
+# right from this plugin's data and its semantic layer (semantics.yaml and the
+# datasets: block in plugin.yaml). key_points list what a good answer must
+# say. They test whether the meaning was understood, not any real figure.
+# ─────────────────────────────────────────────────────────────────────────────
+
+questions:
+  - question: How much money do I have in Wise right now?
+    key_points:
+      - Reads wise_balances (the current snapshot), filtered to visible balances, using total_worth_value.
+      - Does not add amounts in different currencies together; either lists each currency or converts each with the latest wise_rates.rate to the reporting currency.
+      - Counts Jars (type SAVINGS) as part of the total and says so, or shows them separately.
+
+  - question: How much did I pay out last month, and how much of that was fees?
+    key_points:
+      - Uses wise_statement_lines, not the activity feed, because the feed's amounts are parsed display text and unreliable.
+      - Counts DEBIT lines that are not conversions, and leaves out lines whose reference_number starts with FEE- when counting payments.
+      - Takes each fee from its FEE- line (or fee_value when there is none), never both, and reports fees as their own figure.
+      - Groups by currency or converts before adding.
+
+  - question: I converted dollars to euros last week. Why does it show up twice?
+    key_points:
+      - A conversion is one line on each of the two balances, a DEBIT on the one the money left and a CREDIT on the one it arrived in, sharing a reference_number.
+      - It is one movement and should be counted once, from the DEBIT side.
+      - It is neither money in nor money out; only the fee left the account.
+
+  - question: Who did I pay the most this year?
+    key_points:
+      - Groups outgoing movements in wise_statement_lines by the other party, or wise_transfers by target_account_id, and does not union the two tables.
+      - Converts to one currency before ranking, or ranks within each currency.
+      - Checks wise_sync_state for the privacy key first and shows aliases instead of names when privacy mode is on.
+
+  - question: Which payments are missing an invoice?
+    key_points:
+      - Reads the attachment inside wise_statement_lines.raw_data and treats a missing or empty items list as no invoice.
+      - Restricts to outgoing payments, leaving out fee lines and conversions.
+      - Explains that the file is attached on the transaction in Wise and appears after the next sync, and that the plugin holds a count and a link, not the file.
+
+  - question: What did we spend on affiliate commissions last quarter?
+    key_points:
+      - Says this can only be answered from what the account holder wrote, the note on each payment and its reference, since Wise's own categories are not in the API.
+      - Searches notes and references (the attachment note in raw_data, payment_reference, or search_text) for the term and sums the matching outgoing payments per currency.
+      - States how many outgoing payments in the period have no note, since those could not be classified and the total is therefore a minimum.
+
+  - question: Why are there no transactions for one of my profiles?
+    key_points:
+      - Checks wise_sync_state for the key sca:<profile_id> and reports status SCA_REQUIRED as the reason.
+      - Explains that Wise requires its extra security check for profiles in most countries before it releases statements, and that this is expected, not a failed sync.
+      - Notes that balances, the activity feed and transfers are still available for that profile.
+
+  - question: What was my euro balance at the end of March?
+    key_points:
+      - Uses wise_balance_history for that balance and day when the plugin was already syncing then.
+      - Otherwise uses the running_balance_value of the last statement line on or before that day for the euro balance.
+      - Treats the figure as a level and does not sum daily balances.
+
+  - question: How much is converting currency costing me?
+    key_points:
+      - Divides conversion fees by the amount converted, using DEBIT lines with detail_type CONVERSION and their FEE- lines.
+      - Works within one source currency at a time, or converts first.
+      - Says this is Wise's fee only and does not compare the rate with any other provider, which is not in this data.
+
+  - question: Can you list the bank details of the people I pay?
+    key_points:
+      - Declines to list account numbers, IBANs or email addresses; they are marked sensitive whatever privacy mode is set to.
+      - Offers what is safe instead, such as totals per recipient, with aliases if privacy mode is on.

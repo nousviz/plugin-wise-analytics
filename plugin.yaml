@@ -14,7 +14,7 @@
 
 name: wise-analytics
 display_name: Wise Analytics
-version: 0.4.0
+version: 0.5.0
 description: >
   Search and analyse a Wise business account — find any payment by name,
   reference, amount or date, with multi-currency balances, cashflow, FX
@@ -188,6 +188,122 @@ databases:
       - wise_statement_lines
       - wise_rates
       - wise_sync_state
+
+
+# Datasets ────────────────────────────────────────────────────────────────────
+# What each table means, merged onto the data catalog by core and read by
+# agents. Column-level meaning lives in semantics.yaml; keep the two in step.
+# Fact tables carry a second paragraph of notes for agents: what one row is,
+# what is safe to add up, how to join.
+
+datasets:
+  - name: wise_profiles
+    label: Profiles
+    semantic_type: dimension
+    description: >-
+      One row per Wise profile the API token can see: a personal profile and
+      any business profiles. Holds the profile's name, type and country.
+      Every other table carries profile_id and joins to this one. The country
+      decides whether Wise allows statements to be read without its extra
+      security check.
+  - name: wise_balances
+    label: Balances now
+    semantic_type: fact
+    description: |-
+      What each balance holds right now: one row per balance account, with
+      the amount available, the amount reserved and the total worth. A
+      STANDARD balance is the spendable balance for a currency; a SAVINGS
+      balance is a Jar.
+
+      Grain: one row per balance. A snapshot, overwritten on every sync, so
+      it has no history (see wise_balance_history). Amounts are in the row's
+      own currency: never add amount_value across currencies. To total in
+      one currency, multiply by the latest wise_rates.rate from currency to
+      the reporting currency (rate 1 when they are the same). Filter visible
+      to match what the Wise app shows. Join wise_profiles on profile_id.
+  - name: wise_balance_history
+    label: Balances by day
+    semantic_type: fact
+    description: |-
+      A daily record of each balance, built up by this plugin because Wise
+      has no history endpoint: one row per balance per day, written on every
+      sync, last sync of the day wins.
+
+      Grain: balance x day (UTC). It starts on the day the plugin first
+      synced and has a gap for any day no sync ran; it cannot be backfilled.
+      These are levels, not flows: chart them or compare two days, never sum
+      them across days. For a balance on a day before the first sync, use
+      wise_statement_lines.running_balance_value instead. Amounts are in the
+      row's own currency. Join wise_balances on balance_id.
+  - name: wise_activities
+    label: Activity feed
+    semantic_type: fact
+    description: |-
+      The feed the Wise app shows: one row per event on a profile (a
+      transfer, a card payment, a conversion, money added), with a title, a
+      status and the amount as Wise displays it.
+
+      Grain: one row per activity. Use it for what happened and when, and to
+      find a transfer's id (resource_id when type is TRANSFER). Do NOT total
+      money from this table: Wise sends the amount as display text, the
+      parsed primary_amount can be wrong for amounts with a thousands
+      separator, direction is unreliable, and fees are not included. For any
+      sum of money use wise_statement_lines. Join wise_transfers on
+      resource_id = transfer_id::text; join wise_profiles on profile_id.
+  - name: wise_transfers
+    label: Transfers
+    semantic_type: fact
+    description: |-
+      Detail for each transfer found in the activity feed: what was sent, in
+      which currency, what arrived, the rate, the fee, the reference and the
+      recipient's name.
+
+      Grain: one row per transfer. Transfers only: card payments, deposits
+      and conversions between your own balances are not here. source_value
+      and target_value are in different currencies when the transfer
+      converted money, so never add one to the other, and group by currency
+      before summing either. A transfer is the same event as a TRANSFER
+      statement line and a TRANSFER activity: count it once, from one table.
+      Join wise_profiles on profile_id.
+  - name: wise_statement_lines
+    label: Statement lines
+    semantic_type: fact
+    description: |-
+      The accounting record: every line on every balance's statement, with
+      the amount, the fee, the running balance afterwards, who was paid or
+      who paid, the reference, and any note or invoice attached in Wise.
+      This is the table to use for money in, money out and fees.
+
+      Grain: one row per statement line on one balance. One movement is
+      often several lines. A payment is the amount line plus, on its own
+      line, its fee (reference_number starting FEE-). A conversion is a
+      DEBIT on one balance and a CREDIT on another with the same
+      reference_number, plus a fee line. To count movements, leave out lines
+      whose reference_number starts with FEE- and leave out the CREDIT half
+      of a conversion. Take a movement's fee from its FEE- line when there
+      is one, otherwise from fee_value, never both. amount_value is signed;
+      use abs() with line_type for direction. Amounts are in the row's
+      currency: group by currency or convert with wise_rates. Empty for a
+      profile whose country requires Wise's extra security check. Join
+      wise_balances on balance_id.
+  - name: wise_rates
+    label: Exchange rates
+    semantic_type: dimension
+    description: >-
+      The exchange rate from each currency you hold to your reporting
+      currency, one row per pair per day, recorded on each sync. Used to
+      express balances and movements in one currency. It holds only pairs
+      that end in the reporting currency, and only days on which a sync ran,
+      so use the latest rate on or before the date you need.
+  - name: wise_sync_state
+    label: Sync state
+    semantic_type: internal
+    description: >-
+      The plugin's own bookkeeping, as key and value: how far each sync has
+      read, whether Wise's security check blocks statements for a profile,
+      when the last sync finished, and whether privacy mode is on. Not for
+      analysis, with one exception: read the privacy key before showing
+      names (see semantics.yaml).
 
 
 # Navigation ──────────────────────────────────────────────────────────────────

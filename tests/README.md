@@ -8,6 +8,7 @@ None of these need a Wise account, a NousViz runtime, or credentials.
 | `test_client.py` | auth header, URL versioning, 401/403/SCA-403 classification, 429 backoff with `Retry-After`, cursor pagination + loop guard, read-only surface | `requests` |
 | `test_search_sql.py` | the full search query against real Postgres — coverage across record types, phrase/exclusion operators, partial words, date and amount ranges, filters, literal wildcards, injection-shaped and malformed input, pagination, relevance ordering | `psycopg2`, Docker |
 | `test_privacy.py` | privacy mode's alias and row maskers — stable, salted, unique row keys, nothing real left in a masked row | nothing |
+| `test_semantics.py` | the semantic layer stays complete — every column the migrations create is described, every declared table has a `datasets:` entry, insight cards never read a name and are quiet on an empty install — and each insight's SQL run as written on Postgres | `pyyaml`; Postgres for the SQL part (uses `wisehome`, skipped if absent) |
 | `test_home_sql.py` | the Home-tab queries against real Postgres — a payment and its fee line as one row, a conversion as one row, totals against a direct sum, every filter, search (name, reference, note, amount, literal wildcards, injection-shaped input), paging, the 30-day summary, monthly flow, recipients, balances and the running-balance trend; then all of it again with privacy mode on (nothing real in any row, the SQL alias equal to the Python one, the five dashboard panels' SQL run as written, on and off) | `psycopg2`, Docker |
 
 ## Running them
@@ -38,6 +39,7 @@ for f in storage/migrations/001_wise_schema.sql storage/migrations/002_wise_sear
   docker exec -i wise_selftest psql -U postgres -d wisehome -v ON_ERROR_STOP=1 < "$f"
 done
 .venv-test/bin/python tests/test_home_sql.py
+.venv-test/bin/python tests/test_semantics.py   # same database; changes nothing in it
 
 docker rm -f wise_selftest
 ```
