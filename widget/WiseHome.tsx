@@ -42,7 +42,7 @@ interface HomeData {
     idle: { currency: string; amount: number; days: number | null }[]; fx_cost_pct: number | null };
   payees: { who: string; total: number; payments: number }[];
   movements: number; statements_available: boolean; blocked_reason: string | null;
-  last_sync_at: string | null;
+  last_sync_at: string | null; privacy: boolean;
 }
 interface Tx {
   id: number; reference_number: string | null; currency: string; line_date: string | null;
@@ -238,6 +238,11 @@ export default function WiseHome(props: CustomWidgetProps) {
   const [history, setHistory] = useState<Tx[] | null>(null);
   const listRef = useRef<HTMLElement | null>(null);
   const seq = useRef(0);
+  // Bumped after privacy mode is switched: both fetches run again, so nothing
+  // from the other mode stays on screen.
+  const [epoch, setEpoch] = useState(0);
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -249,7 +254,7 @@ export default function WiseHome(props: CustomWidgetProps) {
       .then((data: HomeData) => { if (!cancelled) setHome(data); })
       .catch((e: unknown) => { if (!cancelled) setHomeError(e instanceof Error ? e.message : "Could not load"); });
     return () => { cancelled = true; };
-  }, [base]);
+  }, [base, epoch]);
 
   useEffect(() => {
     const id = setTimeout(() => setQ(text.trim()), 300);
@@ -280,9 +285,26 @@ export default function WiseHome(props: CustomWidgetProps) {
         setTxError(e instanceof Error ? e.message : "Could not load transactions");
         setTxLoading(false);
       });
-  }, [base, q, kind, days, currency, flags]);
+  }, [base, q, kind, days, currency, flags, epoch]);
 
   useEffect(() => { load(0); }, [load]);
+
+  const switchPrivacy = useCallback((on: boolean) => {
+    setSwitching(true);
+    setSwitchError(null);
+    window.NousViz.widgets.apiFetch(`${base}/privacy`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }),
+    })
+      .then(async (r) => {
+        if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail ?? `HTTP ${r.status}`);
+        // Clear what the other mode loaded before asking again: a real name
+        // must not sit on screen while the masked rows are on their way.
+        setHome(null); setSelected(null); setHistory(null); setPage(null); setText(""); setQ("");
+        setEpoch((n) => n + 1);
+      })
+      .catch((e: unknown) => setSwitchError(e instanceof Error ? e.message : "Could not switch privacy mode"))
+      .finally(() => setSwitching(false));
+  }, [base]);
 
   useEffect(() => {
     setHistory(null);
@@ -345,12 +367,29 @@ export default function WiseHome(props: CustomWidgetProps) {
         <span className="wh-muted wh-small">
           Totals in {rep}, converted at the latest synced rate. Last sync {ago(home.last_sync_at)}.
         </span>
+        <button
+          type="button" className="wh-chip" role="switch" aria-checked={home.privacy} aria-pressed={home.privacy}
+          disabled={switching} onClick={() => switchPrivacy(!home.privacy)}
+          title="Show names as contacts and hide references and notes, for presenting"
+        >
+          Privacy mode: {switching ? "switching…" : home.privacy ? "on" : "off"}
+        </button>
         {home.unconverted.length > 0 && (
           <span className="wh-small" style={{ color: WARN }}>
             Not in the total, no rate synced: {home.unconverted.join(", ")}
           </span>
         )}
       </div>
+
+      {switchError && <div className="wh-small" style={{ color: NEGATIVE }}>Could not switch privacy mode: {switchError}</div>}
+      {home.privacy && (
+        <div style={panelStyle} className="wh-notice" role="status">
+          <strong>Privacy mode is on.</strong>{" "}
+          <span className="wh-muted">
+            Names show as contacts; references, notes and Wise numbers are hidden. Amounts, dates and currencies are real.
+          </span>
+        </div>
+      )}
 
       <section className="wh-summary" aria-label="Summary">
         <div style={panelStyle}>

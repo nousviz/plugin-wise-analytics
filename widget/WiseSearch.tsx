@@ -96,6 +96,8 @@ export default function WiseSearch(props: CustomWidgetProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  // Privacy mode (v0.4.0): the route masks the rows and does not apply the text box.
+  const [privacy, setPrivacy] = useState(false);
 
   // Debounce the text box only. Dropdowns and dates apply immediately —
   // they're discrete choices, not typing.
@@ -154,6 +156,7 @@ export default function WiseSearch(props: CustomWidgetProps) {
         if (cancelled) return;
         setResults(payload?.results ?? []);
         setTotal(payload?.total ?? 0);
+        setPrivacy(payload?.privacy === true);
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -186,9 +189,22 @@ export default function WiseSearch(props: CustomWidgetProps) {
 
   return (
     <div style={panelStyle}>
+      {privacy && (
+        <div
+          role="status"
+          style={{ borderLeft: "3px solid hsl(38 80% 48%)", padding: "0.4rem 0.75rem", marginBottom: "0.75rem", fontSize: "0.85rem" }}
+        >
+          <strong>Privacy mode is on.</strong>{" "}
+          <span style={{ color: T.muted }}>
+            Names show as contacts and references are hidden. The text box is not applied while it is on; the date,
+            amount, currency and direction filters still work. Switch it off on the Home tab or in Settings.
+          </span>
+        </div>
+      )}
       {/* Search box */}
       <input
         type="search"
+        disabled={privacy}
         value={query}
         onChange={(e) => setQuery(e.currentTarget.value)}
         placeholder='Search payments — a name, reference, amount, or date. Use "quotes" for an exact phrase, -word to exclude.'

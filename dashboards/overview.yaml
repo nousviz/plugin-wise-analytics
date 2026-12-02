@@ -137,12 +137,17 @@ panels:
 
   # ── Recent transfers ──────────────────────────────────────────────────────
 
+  # Privacy mode (v0.4.0): NousViz runs this SQL itself, so the mask is in the
+  # query. It reads the same switch as the routes (wise_sync_state, key
+  # 'privacy') and builds the same alias as src/wise_analytics_privacy.py.
   - id: recent_transfers
     type: table
     label: Recent transfers
     query: >
       SELECT
-        COALESCE(reference, '—') AS reference,
+        CASE WHEN COALESCE(reference, '') = '' THEN '—'
+             WHEN (SELECT (value->>'on')::boolean FROM wise_sync_state WHERE key = 'privacy') THEN 'Hidden'
+             ELSE reference END AS reference,
         COALESCE(source_currency, '?') AS from_ccy,
         ROUND(source_value, 2) AS sent,
         COALESCE(target_currency, '?') AS to_ccy,
@@ -171,12 +176,16 @@ panels:
   # This panel exists so an empty statement table reads as "explained", not
   # "broken". It states the SCA position per profile in words.
 
+  # Privacy mode (v0.4.0): NousViz runs this SQL itself, so the mask is in the
+  # query. It reads the same switch as the routes (wise_sync_state, key
+  # 'privacy') and builds the same alias as src/wise_analytics_privacy.py.
   - id: statement_status
     type: table
     label: Balance statement access
     query: >
       SELECT
-        COALESCE(p.full_name, p.profile_id::text) AS profile,
+        CASE WHEN (SELECT (value->>'on')::boolean FROM wise_sync_state WHERE key = 'privacy') THEN 'Profile'
+             ELSE COALESCE(p.full_name, p.profile_id::text) END AS profile,
         COALESCE(p.country_code, '—') AS country,
         CASE
           WHEN s.value ->> 'status' = 'OK' THEN 'Available'

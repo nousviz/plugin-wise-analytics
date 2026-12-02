@@ -564,24 +564,24 @@ Limits, stated on the Settings description and in the README:
 **Test plan.**
 
 #### Before tagging
-- [ ] `tests/test_privacy.py`: the Python alias equals the SQL alias for
+- [x] `tests/test_privacy.py`: the Python alias equals the SQL alias for
       plain, accented and padded names; a different salt gives different
       aliases; every masker removes every real string from its row
-- [ ] `tests/test_home_sql.py` with the mode on: no fixture name, reference,
+- [x] `tests/test_home_sql.py` with the mode on: no fixture name, reference,
       note or transaction number appears anywhere in `/transactions`,
       summary, recipients or balances; one name is one alias everywhere;
       searching a real name finds nothing; searching and filtering by the
       alias finds that contact's rows; totals are the same as with it off
-- [ ] Every route called with the mode on against the fixture data: no real
+- [x] Every route called with the mode on against the fixture data: no real
       name, reference, note, profile name or transaction number in any
       response body
-- [ ] The four SQL panels' queries run on Postgres with the mode on and off,
+- [x] The five SQL panels' queries run on Postgres with the mode on and off,
       and show no real name when on
-- [ ] Browser: switch on from Home, every section re-renders masked, the
+- [x] Browser: switch on from Home, every section re-renders masked, the
       banner shows; a "needs attention" row still filters; a row opens the
       panel with `Hidden` reference and note and no Wise link; Search shows
       masked rows and the notice; switch off, real names return
-- [ ] Existing harnesses, typecheck, build, bundle hygiene, manifest
+- [x] Existing harnesses, typecheck, build, bundle hygiene, manifest
       validator, smoke test, preflight
 
 #### On a NousViz instance
@@ -590,6 +590,28 @@ Limits, stated on the Settings description and in the README:
 - [ ] With it on: Home, Search, Overview and Activity show `Contact XXXX`
       and `Hidden` where names, references and notes were
 - [ ] With it off: everything reads as before
+
+**Found while building (2026-12-02).**
+1. Five SQL panels name someone, not four: the Overview's "Balance statement
+   access" table shows the profile name. All five follow the switch.
+2. A sweep of every route against a copy of a live install's data, with the
+   mode on, found Wise's own profile number in `/balances`. Balance and
+   profile numbers are now removed too (a balance gets its position in the
+   list, which is all a page needs as a key). The same sweep confirms that
+   account numbers and email addresses held in `raw_data` are sent by no
+   route in either mode.
+3. Blanking the digits of a search result's record id made every row's key
+   the same (`TRANSFER-••••`), and React warned about duplicate keys. Row
+   identifiers are now an opaque, unique stand-in.
+4. A transaction with no counterparty took its label from the description,
+   which can name someone. With the mode on it gets a plain label from
+   Wise's type code ("Money Added", "EUR to USD").
+5. The statement-block reason can be Wise's own error text, so it is not
+   shown while the mode is on.
+6. The browser check ran in headless Chrome on the built bundles with the
+   real routes, on the fixture data and on a copy of a live install's data.
+   Not run inside a NousViz window; the Settings button in particular is
+   drawn by NousViz and was only exercised through its route.
 
 **CHANGELOG stub.** See `CHANGELOG.md` `[0.4.0]`.
 

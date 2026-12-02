@@ -77,13 +77,19 @@ panels:
   # Listed above the general feed on purpose: a transfer that needs
   # attention is the one row on this page worth acting on.
 
+  # Privacy mode (v0.4.0): NousViz runs this SQL itself, so the mask is in the
+  # query. It reads the same switch as the routes (wise_sync_state, key
+  # 'privacy') and builds the same alias as src/wise_analytics_privacy.py.
   - id: attention_needed
     type: table
     label: Needs attention
     query: >
       SELECT
         to_char(created_on AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS when_utc,
-        COALESCE(title, '—') AS description,
+        CASE WHEN title IS NULL OR btrim(title, ' ') = '' THEN '—'
+             WHEN (SELECT (value->>'on')::boolean FROM wise_sync_state WHERE key = 'privacy')
+             THEN 'Contact ' || upper(substr(md5((SELECT COALESCE(value->>'salt', '') FROM wise_sync_state WHERE key = 'privacy') || btrim(title, ' ')), 1, 4))
+             ELSE title END AS description,
         COALESCE(type, '—') AS type,
         COALESCE(primary_amount_raw, '—') AS amount
       FROM wise_activities
@@ -103,13 +109,19 @@ panels:
   # the currency and sign — the right thing to show a human. The parsed
   # numeric columns exist for the charts, not for this table.
 
+  # Privacy mode (v0.4.0): NousViz runs this SQL itself, so the mask is in the
+  # query. It reads the same switch as the routes (wise_sync_state, key
+  # 'privacy') and builds the same alias as src/wise_analytics_privacy.py.
   - id: recent_activity
     type: table
     label: Recent transactions
     query: >
       SELECT
         to_char(created_on AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS when_utc,
-        COALESCE(title, '—') AS description,
+        CASE WHEN title IS NULL OR btrim(title, ' ') = '' THEN '—'
+             WHEN (SELECT (value->>'on')::boolean FROM wise_sync_state WHERE key = 'privacy')
+             THEN 'Contact ' || upper(substr(md5((SELECT COALESCE(value->>'salt', '') FROM wise_sync_state WHERE key = 'privacy') || btrim(title, ' ')), 1, 4))
+             ELSE title END AS description,
         COALESCE(type, '—') AS type,
         COALESCE(primary_amount_raw, '—') AS amount,
         COALESCE(secondary_amount_raw, '') AS converted,
@@ -132,6 +144,9 @@ panels:
   # it, the Overview tab's "Balance statement access" panel says so — this
   # panel's empty state is explained there rather than repeated here.
 
+  # Privacy mode (v0.4.0): NousViz runs this SQL itself, so the mask is in the
+  # query. It reads the same switch as the routes (wise_sync_state, key
+  # 'privacy') and builds the same alias as src/wise_analytics_privacy.py.
   - id: statement_lines
     type: table
     label: Statement lines (accounting detail)
@@ -143,8 +158,11 @@ panels:
         ROUND(amount_value, 2) AS amount,
         ROUND(fee_value, 2) AS fee,
         ROUND(running_balance_value, 2) AS running_balance,
-        COALESCE(description, merchant_name, '—') AS description,
-        COALESCE(payment_reference, '') AS reference
+        CASE WHEN (SELECT (value->>'on')::boolean FROM wise_sync_state WHERE key = 'privacy') THEN 'Hidden'
+             ELSE COALESCE(description, merchant_name, '—') END AS description,
+        CASE WHEN COALESCE(payment_reference, '') = '' THEN ''
+             WHEN (SELECT (value->>'on')::boolean FROM wise_sync_state WHERE key = 'privacy') THEN 'Hidden'
+             ELSE payment_reference END AS reference
       FROM wise_statement_lines
       ORDER BY line_date DESC NULLS LAST
       LIMIT 100

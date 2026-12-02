@@ -39,6 +39,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from wise_analytics_privacy import HIDDEN, alias_sql
 from wise_analytics_search import escape_like
 
 KINDS = ("in", "out", "fx")
@@ -65,14 +66,16 @@ _TO_VALUE = (
 
 # `ln` = every statement line that is not a fee line, described.
 # `mv` = `ln` without the arriving half of a conversion: one row per movement.
-MOVEMENTS = f"""
+# With privacy mode on, `ln` is the masked version of the real lines (below),
+# so nothing downstream of it can see a real name.
+_MOVEMENTS = f"""
 rate AS (
     SELECT DISTINCT ON (source_currency) source_currency, rate
       FROM wise_rates
      WHERE target_currency = %(rep)s
   ORDER BY source_currency, rate_date DESC
 ),
-ln AS (
+__LN__ AS (
     SELECT s.id, s.reference_number, s.balance_id, s.currency, s.line_date,
            s.line_type, s.detail_type,
            CASE WHEN s.detail_type = 'CONVERSION' THEN 'fx'
@@ -90,6 +93,10 @@ ln AS (
                     nullif(s.raw_data#>>'{{details,merchant,name}}', ''),
                     nullif(s.description, ''),
                     s.detail_type)                                    AS who,
+           coalesce(nullif(s.raw_data#>>'{{details,recipient,name}}', ''),
+                    nullif(s.raw_data#>>'{{details,senderName}}', ''),
+                    nullif(s.merchant_name, ''),
+                    nullif(s.raw_data#>>'{{details,merchant,name}}', '')) IS NOT NULL AS named,
            nullif(s.payment_reference, '')                            AS reference,
            s.description,
            coalesce(s.raw_data#>>'{{exchangeDetails,toAmount,currency}}',
@@ -112,7 +119,7 @@ ln AS (
       ) f ON true
      WHERE (s.reference_number IS NULL OR s.reference_number NOT LIKE 'FEE-%%')
        AND s.amount_value IS NOT NULL
-),
+),__MASK__
 mv AS (
     SELECT ln.*,
            CASE WHEN to_currency IS DISTINCT FROM currency THEN to_currency END AS target_currency,
@@ -132,13 +139,48 @@ mv AS (
 """
 
 
-def _with(*extra: str) -> str:
-    return "WITH " + ", ".join((MOVEMENTS.strip(),) + extra) + "\n"
+# Privacy mode (v0.4.0). Every column of the real lines is listed, so a column
+# added to them later fails here loudly instead of slipping through unmasked.
+_MASK = f"""
+ln AS (
+    SELECT id,
+           regexp_replace(reference_number, '[0-9]', '•', 'g')        AS reference_number,
+           balance_id, currency, line_date, line_type, detail_type, kind,
+           amount, fee, total, running_balance, exchange_rate,
+           -- A row with no counterparty took its label from the description,
+           -- which can name someone ("Sent money to …"): give it a plain one.
+           CASE WHEN named THEN {alias_sql("who")}
+                WHEN kind = 'fx' THEN currency || ' to ' || coalesce(to_currency, 'another currency')
+                ELSE coalesce(initcap(replace(lower(detail_type), '_', ' ')), 'Transaction') END AS who,
+           named,
+           CASE WHEN reference IS NOT NULL THEN '{HIDDEN}' END         AS reference,
+           NULL::text                                                  AS description,
+           to_currency, to_value,
+           CASE WHEN note IS NOT NULL THEN '{HIDDEN}' END              AS note,
+           file_count,
+           NULL::text                                                  AS wise_link,
+           rep_rate,
+           NULL::text                                                  AS search_text
+      FROM ln_real
+),"""
 
 
-def summary_sql() -> str:
+def movements_sql(privacy: bool = False) -> str:
+    """The `rate`, `ln` and `mv` CTEs. With `privacy`, `ln` is built from the
+    real lines with names aliased and references, notes, descriptions, the
+    wise.com link and the search text removed; the query then needs %(salt)s."""
+    if privacy:
+        return _MOVEMENTS.replace("__LN__", "ln_real").replace("__MASK__", _MASK)
+    return _MOVEMENTS.replace("__LN__", "ln").replace("__MASK__", "")
+
+
+def _with(privacy: bool = False) -> str:
+    return "WITH " + movements_sql(privacy).strip() + "\n"
+
+
+def summary_sql(privacy: bool = False) -> str:
     """One row: the last 30 days, the paperwork gaps and what conversions cost."""
-    return _with() + """
+    return _with(privacy) + """
     SELECT coalesce(sum(total * rep_rate) FILTER (WHERE kind = 'in'  AND d30), 0) AS in_30,
            coalesce(sum(total * rep_rate) FILTER (WHERE kind = 'out' AND d30), 0) AS out_30,
            coalesce(sum(total * rep_rate) FILTER (WHERE kind = 'fx'  AND d30), 0) AS fx_30,
@@ -164,10 +206,10 @@ def summary_sql() -> str:
     """
 
 
-def flow_sql() -> str:
+def flow_sql(privacy: bool = False) -> str:
     """Money in and out per month, last 12 months, in the reporting currency.
     Conversions are neither: the money stayed in the account."""
-    return _with() + """
+    return _with(privacy) + """
     SELECT to_char(date_trunc('month', line_date), 'YYYY-MM')                  AS month,
            coalesce(sum(total * rep_rate) FILTER (WHERE kind = 'in'), 0)       AS money_in,
            coalesce(sum(total * rep_rate) FILTER (WHERE kind = 'out'), 0)      AS money_out
@@ -179,9 +221,9 @@ def flow_sql() -> str:
     """
 
 
-def payees_sql() -> str:
+def payees_sql(privacy: bool = False) -> str:
     """Who was paid the most in the last 12 months."""
-    return _with() + """
+    return _with(privacy) + """
     SELECT who, sum(total * rep_rate) AS total, count(*) AS payments
       FROM mv
      WHERE kind = 'out' AND rep_rate IS NOT NULL
@@ -192,9 +234,9 @@ def payees_sql() -> str:
     """
 
 
-def balances_sql() -> str:
+def balances_sql(privacy: bool = False) -> str:
     """Every visible balance, its converted value and its last movement."""
-    return _with() + """
+    return _with(privacy) + """
     SELECT b.balance_id, b.currency, b.type, b.name, b.amount_value,
            CASE WHEN b.currency = %(rep)s THEN 1 ELSE r.rate END AS rep_rate,
            l.line_date AS last_date, l.kind AS last_kind, l.who AS last_who,
@@ -263,6 +305,7 @@ def build_transactions_query(
     who: str | None = None,
     limit: int = 50,
     offset: int = 0,
+    privacy_salt: str | None = None,
 ) -> tuple[str, str, dict[str, Any]]:
     """(totals_sql, rows_sql, params) for the transaction list.
 
@@ -270,8 +313,15 @@ def build_transactions_query(
     in the reporting currency, and how many could not be converted.
     Unknown `kind`, `flags` or `days` values are ignored rather than refused:
     they come from a URL a person may have edited.
+
+    `privacy_salt` switches privacy mode on for this query: `q` and `who` are
+    then matched against the masked rows, so a real name finds nothing and an
+    alias finds its contact.
     """
+    privacy = privacy_salt is not None
     params: dict[str, Any] = {"rep": reporting, "limit": limit, "offset": offset}
+    if privacy:
+        params["salt"] = privacy_salt
     where = ["true"]
 
     if days in PERIODS and days:
@@ -300,7 +350,7 @@ def build_transactions_query(
         params[f"q{i}"] = f"%{escape_like(term)}%"
 
     clause = " AND ".join(f"({w})" for w in where)
-    totals_sql = _with() + f"""
+    totals_sql = _with(privacy) + f"""
     SELECT count(*)                                                       AS total,
            coalesce(sum(CASE kind WHEN 'in' THEN total WHEN 'out' THEN -total ELSE 0 END * rep_rate), 0) AS net,
            coalesce(sum(fee * rep_rate), 0)                               AS fees,
@@ -308,7 +358,7 @@ def build_transactions_query(
       FROM mv
      WHERE {clause}
     """
-    rows_sql = _with() + f"""
+    rows_sql = _with(privacy) + f"""
     SELECT {ROW_COLUMNS}
       FROM mv
      WHERE {clause}
@@ -332,5 +382,5 @@ def value_on(points: list[dict[str, Any]], day: Any) -> Any:
 
 __all__ = [
     "FLAGS", "IDLE_DAYS", "KINDS", "PERIODS", "balances_sql", "build_transactions_query",
-    "flow_sql", "payees_sql", "summary_sql", "trend_sql", "value_on",
+    "flow_sql", "movements_sql", "payees_sql", "summary_sql", "trend_sql", "value_on",
 ]
