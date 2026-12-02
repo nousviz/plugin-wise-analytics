@@ -328,6 +328,70 @@ old slug and module names.
 
 ---
 
+### v0.2.2 — Dashboard tabs missing from the plugin page
+
+**Ticket.** After install, the plugin page shows a single tab, **Settings**.
+Search, Overview and Activity are served (`/plugin/wise-analytics/overview`
+opens when typed into the address bar) but nothing links to them, and the page
+keeps landing on Settings after setup is complete. Present since v0.1.0.
+
+Evidence, from NousViz core v1.0.6 and v1.1.0:
+
+- The in-page tab bar is built from `navigation:` entries only, by taking the
+  segment after `/plugin/<slug>/` — `apps/web/src/pages/PluginPage.tsx:724-729`.
+  `dashboards:` supplies the routes (`:986-992`) but no tabs.
+- This plugin declared one entry, `path: /plugin/wise-analytics`, which has no
+  such segment, so it produced no tab.
+- Settings is appended automatically for any plugin with `connections:`
+  (`:746-749`), which left it as the only tab and therefore the landing tab
+  (`:784-787`).
+- Reproduced by rendering that host page in a browser against the v0.2.1
+  manifest: tab bar `Settings`, landing `/plugin/wise-analytics/settings`,
+  with the checklist both incomplete and complete.
+
+The single-entry form is the one the kit documents for a single-tab plugin
+(`docs/02-plugin-contract.md`, "`navigation:` — sidebar entries"). This plugin
+has three dashboards and needed the multi-tab form.
+
+**Plan.**
+1. `plugin.yaml` `navigation:` — replace the single entry with one entry per
+   dashboard, in the same order as `dashboards:` (Search, Overview, Activity),
+   each path ending in the dashboard's `name`.
+2. No Settings entry: the host appends that tab itself.
+3. Bump `version:` to `0.2.2` (and the widget package version, which tracks
+   it). No route, schema, sync, dashboard or widget change; `widget/dist` is
+   not rebuilt.
+
+Consequence in the sidebar (`apps/web/src/components/layout/Sidebar.tsx:278-339`):
+a plugin with more than one navigation entry is shown as a collapsible group
+titled with the display name, so the old single row labelled by `label: Wise`
+is replaced by **Wise Analytics** → Search, Dashboards (Overview, Activity),
+Settings.
+
+**Test plan.**
+
+#### Before tagging
+- [ ] Manifest validator, smoke test and preflight pass
+- [ ] The host plugin page rendered against the new manifest shows the tab bar
+      **Search · Overview · Activity · Settings**
+- [ ] Clicking each dashboard tab opens `/plugin/wise-analytics/<name>` and the
+      host requests that dashboard's spec
+- [ ] Landing tab is Settings while the setup checklist is incomplete, and
+      Search once it is complete
+- [ ] `widget/dist` is byte-identical to v0.2.1
+
+#### On a NousViz instance
+- [ ] **Update** to v0.2.2; `GET /api/plugins/wise-analytics/health-check`
+      reports version `0.2.2`
+- [ ] The tab bar shows Search, Overview, Activity and Settings
+- [ ] Overview opens from its tab and its panels render (empty until a first
+      sync has run)
+- [ ] The sidebar shows the **Wise Analytics** group with the three dashboards
+
+**CHANGELOG stub.** See `CHANGELOG.md` `[0.2.2]`.
+
+---
+
 ### v0.3.0 — Write actions (not in v0.1.0 or v0.2.0)
 
 Deferred deliberately. Money-movement writes (`balance-movements`,

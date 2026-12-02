@@ -11,6 +11,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.2.2] — Dashboard tabs
+
+### Fixed
+
+- **Search, Overview and Activity now appear as tabs on the plugin page.**
+  Since v0.1.0 the page showed only a **Settings** tab: the dashboards were
+  installed and opened by direct URL, but nothing linked to them, and the page
+  kept opening on Settings even after setup was complete. The manifest declared
+  a single navigation entry with no dashboard in its path, and NousViz builds
+  the tab bar from navigation entries, not from the `dashboards:` list. There
+  is now one navigation entry per dashboard.
+
+### Changed
+
+- **Landing tab.** While the setup checklist is incomplete the page still opens
+  on Settings. Once setup is complete it opens on **Search**.
+- **Sidebar.** The plugin is now a collapsible **Wise Analytics** group
+  containing Search, Dashboards (Overview, Activity) and Settings, instead of
+  a single row.
+
+No route, schema, sync, dashboard or widget changes. Update in place; no
+reinstall and no need to re-enter the token.
+
+---
+
 ## [0.2.1] — Renamed to wise-analytics
 
 Identity and housekeeping only. No route, schema, sync or search behaviour
