@@ -11,6 +11,31 @@ cashflow, FX exposure and fee spend.
 
 ---
 
+## Home
+
+The landing tab: where the money is and what moved.
+
+- The total across all balances in your reporting currency, with money in,
+  money out, conversions and fees for the last 30 days.
+- A card per balance: its last 90 days, its share of the total, its last
+  movement.
+- Money in and out by month for the last 12 months.
+- **Needs attention** — payments with no invoice attached, payments with no
+  note, balances that have not moved, what conversions cost. Each one filters
+  the list below.
+- **Transactions** — one row per payment (a payment and its fee, or the two
+  sides of a conversion, are one row). Search by name, reference, note, amount
+  or currency; filter by direction, currency and paperwork; click a row for
+  the detail.
+
+Notes and attachments come from Wise: write the note or attach the file on the
+transaction in Wise, and it shows here after the next sync. The file itself is
+not available through the API; the page shows that one exists.
+
+Amounts in other currencies use the latest synced rate. Home needs balance
+statements; where Wise does not provide them (see SCA below) it shows balances
+only and says why.
+
 ## Search
 
 One box across every transaction, transfer and statement line — the same

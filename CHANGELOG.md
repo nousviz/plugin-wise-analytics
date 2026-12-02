@@ -36,6 +36,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A payment and its fee are shown as one transaction, and a conversion as one
   row, instead of the two or three statement lines Wise sends.
 
+### Fixed
+
+- **The statements route failed on every call** (`GET /statements` answered
+  500 since v0.1.0). No screen used it, so nothing showed the error.
+
 ### Notes
 
 - Amounts in other currencies are converted with the latest synced rate, not

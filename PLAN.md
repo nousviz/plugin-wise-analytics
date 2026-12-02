@@ -399,21 +399,21 @@ and they expect "a home dashboard with summary of balance" and "recent
 transactions with some toggles and search functionality". A mockup was agreed
 the same day; this ships its shell on real data.
 
-Evidence, from a live install on v0.2.2 (2 profiles, 5 balances, 45 statement
-lines, 24 activities):
+Evidence, from a live install on v0.2.2:
 
 - There is no landing page. The page opens on **Search**, an empty box. The
   balance cards sit on the second tab, with four stat tiles that count rows.
 - The Overview's money in/out is built from the activity feed, and that feed is
-  parsed wrongly: an outgoing "2,500 USD" payment is stored as `2.5` with
-  direction `IN`. Statement lines carry the same payments correctly (signed
+  parsed wrongly: an outgoing payment whose amount has a thousands separator
+  is stored a thousand times too small, with direction `IN`. Statement lines carry the same payments correctly (signed
   amount, fee, running balance).
 - Nothing shows a transaction as one thing. With `statement_type: FLAT` a
   payment is two lines (`TRANSFER-n` and `FEE-TRANSFER-n`) and a conversion is
   three (`BALANCE-n` debit, `FEE-BALANCE-n`, `BALANCE-n` credit).
 - Wise returns an `attachment` object on a statement line (`note`, `items`, a
   link to the transaction on wise.com). It is stored in `raw_data` and shown
-  nowhere. One line in 45 has a file; none has a note yet.
+  nowhere. On the install checked, one line has a file and none has a note
+  yet.
 - `wise_balance_history` only starts on the day of the first sync, so a trend
   from it is empty for months. The statement's running balance goes back to
   the backfill start.
@@ -457,16 +457,16 @@ transaction, recipient email and bank details, a semantics file.
 **Test plan.**
 
 #### Before tagging
-- [ ] `tests/test_home_sql.py` passes on a throwaway Postgres with the two
+- [x] `tests/test_home_sql.py` passes on a throwaway Postgres with the two
       migrations: fee lines never appear as rows; a conversion is one row with
       its target amount; money out includes the separately charged fee; totals
       per filter equal a direct sum; search finds by name, reference, note and
       amount; missing-invoice and missing-note only list outgoing payments;
       paging; `%` and `_` typed in the search box match literally
-- [ ] Existing harnesses (`test_parsers`, `test_client`, `test_search_sql`) pass
-- [ ] `npm run typecheck`, `./build.sh`, the three bundle hygiene checks
-- [ ] Manifest validator, smoke test, preflight
-- [ ] The page rendered in a browser on real synced data: every section fills;
+- [x] Existing harnesses (`test_parsers`, `test_client`, `test_search_sql`) pass
+- [x] `npm run typecheck`, `./build.sh`, the three bundle hygiene checks
+- [x] Manifest validator, smoke test, preflight
+- [x] The page rendered in a browser on real synced data: every section fills;
       a needs-attention row filters the table; search, each toggle and chip
       narrow it; a row opens the detail panel; Escape closes it; an account
       with no statement lines shows balances and the explanation
@@ -479,6 +479,26 @@ transaction, recipient email and bank details, a semantics file.
       wise.com
 - [ ] Add a note to a transaction in Wise, run a sync: the note appears in the
       row and the detail panel
+
+**Found while building (2026-12-02).**
+1. A statement line with no detail type was dropped by `NOT (detail_type =
+   'CONVERSION' AND …)`: with a NULL the whole test is NULL. Now `IS DISTINCT
+   FROM`. Caught by the two older fixture lines in `tests/seed.sql`.
+2. `GET /statements` has answered 500 on every call since v0.1.0. Its query
+   holds a literal `%` (`LIKE 'sca:%'`) and runs with an empty parameter
+   tuple; psycopg2 formats the statement anyway and raises IndexError. Fixed
+   (`%%`), and the route now shares one helper with `/home`. No dashboard or
+   widget calls it, which is why nobody saw it.
+3. Balances that hold money and have no statement line at all are listed
+   under "needs attention" as not moved in the synced history.
+4. Currency symbols use the long form (`CA$`, not `$`): three of this
+   account's balances are dollars of different countries.
+5. The browser check ran in headless Chrome on the built bundle with the
+   real routes, against a copy of a live install's Wise tables in a
+   throwaway Postgres, on the fixture data, and on a database with balances, no statement lines and an SCA
+   block. It was not run inside a NousViz window.
+6. Preflight warns that the semantic score is 0/100. Unchanged by this
+   ticket; it needs its own.
 
 **CHANGELOG stub.** See `CHANGELOG.md` `[0.3.0]`.
 
