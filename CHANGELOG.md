@@ -11,6 +11,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.4.0] — Privacy mode
+
+### Added
+
+- **Privacy mode.** Switch it on to show the plugin to someone else without
+  showing who you pay. Names of people and companies become `Contact 7F3A`
+  (the same contact everywhere, so totals and filters still make sense),
+  references and notes become `Hidden`, Wise transaction numbers are blanked
+  and the link to wise.com is removed. Amounts, dates and currencies stay as
+  they are.
+  - Switch it from the top of **Home**, or with the **Privacy mode on / off**
+    button on the **Settings** tab.
+  - It covers Home, Search, Overview and Activity. The masking is done on the
+    server: with it on, the real names are not sent to the browser.
+  - On the Search tab the text box is not applied while it is on; the date,
+    amount, currency and direction filters still work.
+
+### Notes
+
+- Privacy mode covers this plugin's own pages. The data itself is unchanged,
+  so other tools that read it (a custom dashboard, SQL, an export, an AI
+  agent) still see the real names.
+- Anyone who can open the plugin can switch it off. It is for presenting, not
+  for restricting access.
+
+---
+
 ## [0.3.0] — Home
 
 ### Added

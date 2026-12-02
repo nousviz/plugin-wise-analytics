@@ -504,6 +504,97 @@ transaction, recipient email and bank details, a semantics file.
 
 ---
 
+### v0.4.0 — Privacy mode: show the plugin without showing who you pay
+
+**Ticket.** Requested by the operator on 2026-12-02: "I want to show the
+plugin in action but it's got confidential company or personal names … it
+would be nice to toggle and see that and emails, company names, ibans or any
+other relevant confidential data to be covered up", with the toggle in
+Settings.
+
+Evidence (v0.3.0):
+
+- Every page names counterparties: Home (transactions, last movement on each
+  balance card, "where the money goes"), Search, the Activity tab's three
+  tables and the Overview's transfers table. References, notes and Wise
+  transaction numbers sit beside them.
+- Nothing can hide them. A screenshot or a screen share shows who the account
+  pays and what for.
+- Four panels are declarative SQL (`dashboards/activity.yaml`,
+  `dashboards/overview.yaml`). NousViz runs that SQL itself, so a switch that
+  only lives in the plugin's Python would leave them unmasked.
+- Emails, IBANs and bank details are stored in `raw_data` and are not sent to
+  any page today. That has to stay true.
+
+**Plan.**
+1. State in the plugin's own table: `wise_sync_state` key `privacy` holds
+   `{"on": true|false, "salt": "…"}`. It is there, not in plugin settings, so
+   the SQL panels can read it too. The salt is random, made the first time
+   the mode is switched on.
+2. Masking happens on the server; with the mode on, real names never reach
+   the browser.
+   - A name becomes `Contact XXXX`: four hex digits of `md5(salt || name)`.
+     The same name is the same contact on every page and after every sync, so
+     totals per recipient, filters and "same name" history keep working.
+   - References and notes become `Hidden` (a note still counts as a note).
+   - Wise transaction numbers lose their digits, the link to wise.com is
+     dropped, profile and jar names become generic.
+   - Amounts, dates, currencies, fees and rates stay. Hiding those is not
+     this ticket.
+3. `src/wise_analytics_privacy.py`: the alias in Python and as a SQL
+   expression, and the row maskers for the older routes.
+   `wise_analytics_home.movements_sql(privacy)` masks inside the `ln` CTE, so
+   search, filters and grouping only ever see masked text: typing a real name
+   finds nothing, typing `Contact 7F3A` finds that contact.
+4. Search tab: results are masked and the text box is not applied while the
+   mode is on (it would answer "is this name in the account"). The date,
+   amount, currency and direction filters still work, and the page says so.
+5. The four SQL panels mask with a `CASE` on the same state row.
+6. Switches: a **Privacy mode** switch at the top of Home, and a button on
+   the Settings tab (`actions:`, `POST /privacy/toggle`). `GET /privacy`
+   reports the state. A banner on Home and Search says when it is on.
+
+Limits, stated on the Settings description and in the README:
+- It covers this plugin's pages and routes. The tables still hold the real
+  data, so anything else that reads them (a custom dashboard, SQL, an export,
+  an AI agent) shows it.
+- It is a presentation aid, not access control: anyone who can open the
+  plugin can switch it off.
+
+**Test plan.**
+
+#### Before tagging
+- [ ] `tests/test_privacy.py`: the Python alias equals the SQL alias for
+      plain, accented and padded names; a different salt gives different
+      aliases; every masker removes every real string from its row
+- [ ] `tests/test_home_sql.py` with the mode on: no fixture name, reference,
+      note or transaction number appears anywhere in `/transactions`,
+      summary, recipients or balances; one name is one alias everywhere;
+      searching a real name finds nothing; searching and filtering by the
+      alias finds that contact's rows; totals are the same as with it off
+- [ ] Every route called with the mode on against the fixture data: no real
+      name, reference, note, profile name or transaction number in any
+      response body
+- [ ] The four SQL panels' queries run on Postgres with the mode on and off,
+      and show no real name when on
+- [ ] Browser: switch on from Home, every section re-renders masked, the
+      banner shows; a "needs attention" row still filters; a row opens the
+      panel with `Hidden` reference and note and no Wise link; Search shows
+      masked rows and the notice; switch off, real names return
+- [ ] Existing harnesses, typecheck, build, bundle hygiene, manifest
+      validator, smoke test, preflight
+
+#### On a NousViz instance
+- [ ] **Update** to v0.4.0; Settings shows the **Privacy mode on / off**
+      button and pressing it reports the new state
+- [ ] With it on: Home, Search, Overview and Activity show `Contact XXXX`
+      and `Hidden` where names, references and notes were
+- [ ] With it off: everything reads as before
+
+**CHANGELOG stub.** See `CHANGELOG.md` `[0.4.0]`.
+
+---
+
 ### Deferred — Write actions (not before the read side is trusted)
 
 Deferred deliberately. Money-movement writes (`balance-movements`,

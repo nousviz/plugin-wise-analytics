@@ -14,7 +14,7 @@
 
 name: wise-analytics
 display_name: Wise Analytics
-version: 0.3.0
+version: 0.4.0
 description: >
   Search and analyse a Wise business account — find any payment by name,
   reference, amount or date, with multi-currency balances, cashflow, FX
