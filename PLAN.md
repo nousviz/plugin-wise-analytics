@@ -678,6 +678,80 @@ itself, as the sync and the routes do.
 
 ---
 
+### v0.6.0 — Export to CSV
+
+**Ticket.** Nothing in the plugin can be taken out of it. Home lists every
+payment, receipt and conversion, searchable and filterable, but the only way
+to hand that list to an accountant is to copy it off the screen 50 rows at a
+time. A CSV export was asked for on this plugin and on the Float plugin
+(2026-12-03): people need the data as a file, accountants especially.
+
+What an accountant needs from a file, and what the page does not give:
+- **Every row of the match**, not the first page.
+- **Two views of the same money.** The page shows one row per movement: a
+  payment with its fee, a conversion as one row. That is the right file for
+  "what did we pay and to whom". For reconciling a currency against its
+  balance it is the wrong one, because a conversion's arriving half is not a
+  row. So there are two files: the movements as the page lists them, and
+  every balance line with both sides of each conversion, where the amounts
+  of one currency add up to the change in that balance.
+- **Signed amounts, the fee in its own column, the currency on every row.**
+- A file **Excel opens correctly**: UTF-8 with a byte-order mark, one
+  header row, ISO dates, plain decimal amounts.
+
+Two risks to design out:
+- **Privacy mode.** With it on, the page shows aliases and hides references
+  and notes. An export that ignored the switch would hand out exactly what
+  the switch hides. Both files are built from the same masked rows as the
+  page, so with the mode on a file holds aliases too, and its name says so.
+- **Formulas.** A name, reference or note that starts with `=`, `+`, `-` or
+  `@` is run as a formula by a spreadsheet when the file is opened. Text
+  cells that start that way are written with a leading apostrophe.
+
+**Plan.**
+1. `src/wise_analytics_export.py`: SQL builders and the CSV writer, no SDK
+   import, so they run in a test against a plain Postgres. Two exports:
+   `transactions` (the Home list, same filters) and `lines` (every balance
+   line for the period, both sides of a conversion, fee folded into its
+   payment).
+2. `src/wise_analytics_home.py`: the list's filter becomes one shared
+   function, so the export cannot drift from what the page shows.
+3. Route `GET /export?what=…` behind the same sign-in check as the page,
+   answering `text/csv` as an attachment, never cached, capped at 100,000
+   rows with a header that says when the cap was hit. It asks the same
+   privacy switch as every other data route. Each export is written to the
+   plugin's log (what, how many rows, whether masked), not its contents.
+4. Widget: an **Export CSV** button on Home's transaction list.
+5. `tests/test_export.py` against a real Postgres, privacy mode included.
+
+**Test plan.**
+
+- [ ] `tests/test_export.py` passes: the transaction file has exactly the
+      rows the list counts, for every filter; a payment and its fee are one
+      row; a conversion is one row in the first file and two in the second;
+      in the second file the amounts of a currency add up to the sum of its
+      statement lines; with privacy mode on neither file holds a real name,
+      reference, note or description, and amounts are unchanged; a cell
+      starting with `=` is neutralised; the file parses back with a CSV
+      reader; an empty install gives a header row only; the row cap.
+- [ ] The other test files still pass.
+- [ ] The widget driven in a browser against the test database, through the
+      plugin's real routes: the menu opens, each entry downloads a file with
+      the expected name and rows, with privacy mode off and on, at desktop
+      and phone width, with no console errors.
+- [ ] `scripts/smoke-test.sh`, `validate-manifest.py` and `preflight.sh`
+      pass; widget typecheck and build pass.
+- [ ] No real name, reference, amount or account detail in any file.
+- [ ] `git ls-remote --tags origin` shows `v0.6.0`; `plugin.yaml` matches.
+- [ ] Operator: on Home, filter to "No invoice", press Export CSV → These
+      transactions. The file opens in Excel or Google Sheets with one row
+      per payment on screen, the same count as the list shows.
+- [ ] Operator: switch privacy mode on and export again. The file shows
+      "Contact …" where names were and "Hidden" for references and notes.
+- [ ] Operator: no browser console errors; the rest of Home unchanged.
+
+**CHANGELOG stub.** In `CHANGELOG.md` under `[0.6.0]`.
+
 ### Deferred — Write actions (not before the read side is trusted)
 
 Deferred deliberately. Money-movement writes (`balance-movements`,

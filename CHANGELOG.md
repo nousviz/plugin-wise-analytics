@@ -11,6 +11,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.6.0] — Export to CSV
+
+### Added
+
+- **Export CSV** on Home's transaction list.
+  - **These transactions** downloads exactly what the search, direction,
+    currency, filters and period on screen match: every row, not just the
+    first page. One row per movement, as the page shows it: a payment with
+    its fee, a conversion as one row.
+  - **Every balance line** is the file for reconciling: every line of every
+    balance for the period, both sides of each conversion, so the amounts of
+    one currency add up to the change in that balance.
+- Files open correctly in Excel and Google Sheets: one header row, ISO
+  dates, plain decimal amounts, signed (money in is positive, money out is
+  negative), the fee in its own column and the currency on every row.
+- **Privacy mode applies to exports.** With it on, a file holds the same
+  aliases as the page, references and notes read "Hidden", and the file's
+  name ends in `-privacy`.
+- A cell that would be run as a formula by a spreadsheet (text starting with
+  `=`, `+`, `-` or `@`) is written with a leading apostrophe.
+- Each export is noted in the plugin's log: what was exported, how many
+  rows and whether it was masked, never the contents.
+
+---
+
 ## [0.5.0] — What the data means
 
 Nothing on the pages changes. The plugin now explains its own data, so the
