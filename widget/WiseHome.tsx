@@ -57,6 +57,8 @@ type Kind = "all" | "in" | "out" | "fx";
 type Flag = "file" | "note" | "nofile" | "nonote";
 
 const PAGE = 50;
+type ExportWhat = "transactions" | "lines";
+const PERIOD_LABEL: Record<number, string> = { 30: "last 30 days", 90: "last 90 days", 365: "last 12 months", 0: "all time" };
 const KIND_LABEL: Record<Tx["kind"], string> = { in: "Received", out: "Sent", fx: "Converted" };
 const KIND_COLOR: Record<Tx["kind"], string> = { in: POSITIVE, out: NEGATIVE, fx: T.primary };
 const FLAG_LABEL: Record<Flag, string> = {
@@ -160,7 +162,7 @@ function Flow({ flow, currency }: { flow: HomeData["flow"]; currency: string }) 
 }
 
 const CSS = `
-.wh { display: grid; gap: 14px; color: ${T.foreground}; font-size: 14px; }
+.wh { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; color: ${T.foreground}; font-size: 14px; }
 .wh * { box-sizing: border-box; }
 .wh-num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
 .wh-muted { color: ${T.muted}; }
@@ -198,6 +200,13 @@ const CSS = `
 .wh-chip[aria-pressed="true"] { border-color: ${T.primary}; }
 .wh button:focus-visible, .wh input:focus-visible, .wh tr:focus-visible, .wh a:focus-visible { outline: 2px solid ${T.primary}; outline-offset: 2px; }
 .wh-scroll { overflow-x: auto; margin-top: 10px; }
+.wh-headtools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.wh-menu { margin-top: 10px; border: 1px solid ${T.border}; border-radius: 8px; overflow: hidden; }
+.wh-menu button { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; width: 100%; text-align: left; font: inherit; font-size: 13px; padding: 8px 12px; border: 0; border-top: 1px solid ${T.border}; background: none; color: ${T.foreground}; cursor: pointer; }
+.wh-menu button:first-child { border-top: 0; }
+.wh-menu button:hover:not(:disabled) { background: ${FILL}; }
+.wh-menu button:disabled { opacity: 0.6; cursor: default; }
+.wh-menu-note { padding: 8px 12px; border-top: 1px solid ${T.border}; }
 .wh table { width: 100%; border-collapse: collapse; min-width: 760px; }
 .wh th { text-align: left; font-size: 12px; font-weight: 500; color: ${T.muted}; padding: 8px 10px; border-bottom: 1px solid ${T.border}; white-space: nowrap; }
 .wh td { padding: 10px; border-bottom: 1px solid ${T.border}; vertical-align: top; }
@@ -236,6 +245,9 @@ export default function WiseHome(props: CustomWidgetProps) {
   const [flags, setFlags] = useState<Flag[]>([]);
   const [selected, setSelected] = useState<Tx | null>(null);
   const [history, setHistory] = useState<Tx[] | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState<ExportWhat | null>(null);
+  const [exportNote, setExportNote] = useState<{ ok: boolean; text: string } | null>(null);
   const listRef = useRef<HTMLElement | null>(null);
   const seq = useRef(0);
   // Bumped after privacy mode is switched: both fetches run again, so nothing
@@ -288,6 +300,46 @@ export default function WiseHome(props: CustomWidgetProps) {
   }, [base, q, kind, days, currency, flags, epoch]);
 
   useEffect(() => { load(0); }, [load]);
+
+  // One CSV file. "transactions" takes every filter on screen; "lines" is
+  // every balance line for the period (and the currency chip, if one is on).
+  // The server builds both from the same rows as this page, so the file
+  // follows privacy mode and holds exactly what the list counts.
+  const download = useCallback(async (what: ExportWhat) => {
+    const p = new URLSearchParams({ what, days: String(days) });
+    if (currency) p.set("currency", currency);
+    if (what === "transactions") {
+      if (q) p.set("q", q);
+      if (kind !== "all") p.set("kind", kind);
+      if (flags.length) p.set("flags", flags.join(","));
+    }
+    setExporting(what);
+    setExportNote(null);
+    try {
+      const r = await window.NousViz.widgets.apiFetch(`${base}/export?${p.toString()}`);
+      if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail ?? `HTTP ${r.status}`);
+      const blob = await r.blob();
+      const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") ?? "")?.[1] ?? `wise-${what}.csv`;
+      const rows = Number(r.headers.get("X-Export-Rows"));
+      const cut = r.headers.get("X-Export-Cut-Short") === "1";
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      const count = Number.isFinite(rows) ? `${rows.toLocaleString()} ${rows === 1 ? "row" : "rows"}` : "file";
+      setExportNote(cut
+        ? { ok: false, text: `Saved ${name}: the first ${count} only. Narrow the period to get the rest.` }
+        : { ok: true, text: `Saved ${name} (${count}).` });
+    } catch (e: unknown) {
+      setExportNote({ ok: false, text: `Could not export: ${e instanceof Error ? e.message : "unknown error"}` });
+    } finally {
+      setExporting(null);
+    }
+  }, [base, q, kind, days, currency, flags]);
 
   const switchPrivacy = useCallback((on: boolean) => {
     setSwitching(true);
@@ -516,12 +568,36 @@ export default function WiseHome(props: CustomWidgetProps) {
           <section style={panelStyle} ref={listRef}>
             <div className="wh-head">
               <h3 className="wh-h">Transactions</h3>
-              <div className="wh-seg" role="group" aria-label="Period">
-                {([[30, "30 days"], [90, "90 days"], [365, "12 months"], [0, "All"]] as [number, string][]).map(([v, label]) => (
-                  <button type="button" key={v} aria-pressed={days === v} onClick={() => setDays(v)}>{label}</button>
-                ))}
+              <div className="wh-headtools">
+                <div className="wh-seg" role="group" aria-label="Period">
+                  {([[30, "30 days"], [90, "90 days"], [365, "12 months"], [0, "All"]] as [number, string][]).map(([v, label]) => (
+                    <button type="button" key={v} aria-pressed={days === v} onClick={() => setDays(v)}>{label}</button>
+                  ))}
+                </div>
+                <button type="button" className="wh-chip" aria-expanded={exportOpen} aria-controls="wh-export-menu" onClick={() => setExportOpen((o) => !o)}>
+                  Export CSV
+                </button>
               </div>
             </div>
+            {exportOpen && (
+              <div className="wh-menu" id="wh-export-menu" role="group" aria-label="Export CSV">
+                {([
+                  ["transactions", "These transactions", `${page ? page.total.toLocaleString() : "…"}, exactly what the filters below show`],
+                  ["lines", "Every balance line", `${PERIOD_LABEL[days] ?? "this period"}${currency ? `, ${currency}` : ""}: fees and both sides of each conversion, for reconciling`],
+                ] as [ExportWhat, string, string][]).map(([what, label, hint]) => (
+                  <button type="button" key={what} disabled={exporting !== null} onClick={() => download(what)}>
+                    <span>{exporting === what ? "Preparing…" : label}</span>
+                    <span className="wh-muted wh-small">{hint}</span>
+                  </button>
+                ))}
+                {home.privacy && (
+                  <div className="wh-menu-note wh-small wh-muted">Privacy mode is on: a file holds the same aliases as this page, and "Hidden" for references and notes.</div>
+                )}
+                {exportNote && (
+                  <div className="wh-menu-note wh-small" role="status" style={{ color: exportNote.ok ? T.muted : WARN }}>{exportNote.text}</div>
+                )}
+              </div>
+            )}
             <div className="wh-tools">
               <input
                 className="wh-search" type="search" value={text} onChange={(e) => setText(e.target.value)}

@@ -82,11 +82,38 @@ the text box is not applied while the mode is on.
 
 What it does not do:
 
-- It covers this plugin's pages (Home, Search, Overview, Activity). The stored
+- It covers this plugin's pages (Home, Search, Overview, Activity) and the
+  CSV files exported from Home. The stored
   data is unchanged, so anything else that reads the tables — a custom
-  dashboard, SQL, an export, an AI agent — still sees the real names.
+  dashboard, SQL, another tool's export, an AI agent — still sees the real names.
 - It is not access control. Anyone who can open the plugin can switch it off.
 - It does not hide amounts or balances.
+
+## Export to CSV
+
+**Export CSV** on Home's transaction list downloads a file a spreadsheet
+opens directly. There are two, because they answer different questions.
+
+| Entry | What is in the file | Use it for |
+|---|---|---|
+| These transactions | Exactly what the search, direction, currency, filters and period on screen match. One row per movement, as the page shows it: a payment with its fee, a conversion as one row. | What was paid, received and converted, and to whom. |
+| Every balance line | Every line of every balance for the period, as Wise's statement has it: a fee is a row of its own and a conversion is two rows, one leaving a balance and one arriving in another. | Reconciling: the amounts of one currency add up to the change in that balance. |
+
+- One header row, ISO dates (UTC), plain decimal amounts, signed: money in
+  is positive, money out is negative. The fee has its own column.
+- Every row names its currency. Total per currency, never across.
+- The transaction file has a "Net in reporting currency" column, worked out
+  as the page's net is (a conversion counts as zero), so it adds up to the
+  figure under the list.
+- **Privacy mode applies.** With it on, a file holds the same aliases as the
+  page, references and notes read "Hidden", Wise's transaction numbers have
+  their digits blanked, and the file's name ends in `-privacy`.
+- A text cell that a spreadsheet would run as a formula (one that starts
+  with `=`, `+`, `-` or `@`) is written with a leading apostrophe.
+- A file stops at 100,000 rows and says so; narrow the period to get the
+  rest.
+- Each export is noted in the plugin's log (what, how many rows, whether
+  masked), never its contents.
 
 ## Search
 

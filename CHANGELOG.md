@@ -34,6 +34,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Each export is noted in the plugin's log: what was exported, how many
   rows and whether it was masked, never the contents.
 
+### Fixed
+
+- On a phone the Home tab was wider than the screen, so the whole page
+  scrolled sideways. The transaction table now scrolls inside its own panel.
+
 ---
 
 ## [0.5.0] — What the data means

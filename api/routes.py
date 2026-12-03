@@ -26,6 +26,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 
 # SDK contract — bare imports on purpose (a try/except ImportError would
 # demote a hard load failure into a silent runtime crash).
@@ -47,6 +48,7 @@ from wise_analytics_client import (  # noqa: E402
 import wise_analytics_parsers as P  # noqa: E402
 from wise_analytics_search import build_search_query  # noqa: E402
 import wise_analytics_home as H  # noqa: E402
+import wise_analytics_export as X  # noqa: E402
 import wise_analytics_privacy as PV  # noqa: E402
 
 
@@ -826,6 +828,62 @@ def transactions(
         "offset": offset,
         "privacy": "salt" in params,
     }
+
+
+@router.get(f"{BASE}/export")
+def export_csv(
+    what: str = Query("transactions", max_length=20),
+    q: str = Query("", max_length=200),
+    kind: str | None = Query(None, max_length=8),
+    currency: str | None = Query(None, max_length=3),
+    flags: str | None = Query(None, max_length=64),
+    days: int = Query(90, ge=0, le=365),
+    who: str | None = Query(None, max_length=300),
+    identity: str = Depends(_require_analyst),
+) -> Response:
+    """One CSV file, as a download. See src/wise_analytics_export.py.
+
+    `transactions` goes through the same filter as the list on Home, so the
+    file holds exactly the rows the page counts. `lines` is every balance
+    line for the period. Both ask the privacy switch, as every data route
+    does: with it on, the file is built from the masked rows.
+    """
+    if what not in X.EXPORTS:
+        raise HTTPException(status_code=400, detail=f"Unknown export. Choose one of: {', '.join(X.EXPORTS)}")
+    salt = _privacy_salt()
+    sql, params = X.build(
+        what, reporting=_reporting(), q=q, kind=kind, currency=currency, flags=flags,
+        days=days, who=who, privacy_salt=salt,
+    )
+    try:
+        with get_pg_conn() as conn:
+            cur = conn.cursor()
+            cur.execute(sql, params)
+            header = [d[0] for d in cur.description]
+            rows = cur.fetchall()
+    except Exception as exc:
+        log_event("error", "Wise export failed",
+                  detail={"what": what, "error": str(exc), "traceback": traceback.format_exc()})
+        raise HTTPException(status_code=500, detail="Could not build the export.") from exc
+    cut = len(rows) > X.MAX_ROWS
+    rows = rows[: X.MAX_ROWS]
+    name = X.filename(what, currency, days, datetime.now(timezone.utc).date(), privacy=salt is not None)
+    # What left, and how much of it. Never the contents.
+    log_event("info", f"Wise export: {what}, {len(rows)} rows", detail={
+        "what": what, "rows": len(rows), "currency": currency or "all", "days": days,
+        "filtered": bool(q or kind or flags or who), "privacy": salt is not None, "cut_short": cut,
+        "by": identity if isinstance(identity, str) else None,
+    })
+    return Response(
+        content=X.csv_text(header, rows).encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Cache-Control": "no-store",
+            "X-Export-Rows": str(len(rows)),
+            "X-Export-Cut-Short": "1" if cut else "0",
+        },
+    )
 
 
 # ── Search ──────────────────────────────────────────────────────────────────

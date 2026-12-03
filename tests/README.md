@@ -10,6 +10,7 @@ None of these need a Wise account, a NousViz runtime, or credentials.
 | `test_privacy.py` | privacy mode's alias and row maskers — stable, salted, unique row keys, nothing real left in a masked row | nothing |
 | `test_semantics.py` | the semantic layer stays complete — every column the migrations create is described, every declared table has a `datasets:` entry, insight cards never read a name and are quiet on an empty install — and each insight's SQL run as written on Postgres | `pyyaml`; Postgres for the SQL part (uses `wisehome`, skipped if absent) |
 | `test_home_sql.py` | the Home-tab queries against real Postgres — a payment and its fee line as one row, a conversion as one row, totals against a direct sum, every filter, search (name, reference, note, amount, literal wildcards, injection-shaped input), paging, the 30-day summary, monthly flow, recipients, balances and the running-balance trend; then all of it again with privacy mode on (nothing real in any row, the SQL alias equal to the Python one, the five dashboard panels' SQL run as written, on and off) | `psycopg2`, Docker |
+| `test_export.py` | the CSV exports against real Postgres — the transaction file holds exactly the rows the list counts for every filter and its net column adds up to the list's net; a payment and its fee are one row; a conversion is one row there and two in the balance-line file, where each currency's amounts add up to its statement lines; with privacy mode on neither file holds a real name, reference, note or description and amounts are unchanged; a cell starting with `=` `+` `-` `@` is neutralised; the row cap; an empty install | `psycopg2` + the `wisehome` database |
 
 ## Running them
 
@@ -40,6 +41,7 @@ for f in storage/migrations/001_wise_schema.sql storage/migrations/002_wise_sear
 done
 .venv-test/bin/python tests/test_home_sql.py
 .venv-test/bin/python tests/test_semantics.py   # same database; changes nothing in it
+.venv-test/bin/python tests/test_export.py      # same database; changes nothing in it
 
 docker rm -f wise_selftest
 ```

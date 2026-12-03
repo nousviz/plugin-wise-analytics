@@ -304,7 +304,7 @@ ROW_COLUMNS = """
 """
 
 
-def build_transactions_query(
+def filter_clause(
     *,
     reporting: str,
     q: str = "",
@@ -313,24 +313,21 @@ def build_transactions_query(
     flags: str | None = None,
     days: int = 90,
     who: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
     privacy_salt: str | None = None,
-) -> tuple[str, str, dict[str, Any]]:
-    """(totals_sql, rows_sql, params) for the transaction list.
+) -> tuple[str, dict[str, Any]]:
+    """(where clause over `mv`, params): what the transaction list shows.
 
-    totals_sql returns one row: how many movements match, their net and fees
-    in the reporting currency, and how many could not be converted.
-    Unknown `kind`, `flags` or `days` values are ignored rather than refused:
-    they come from a URL a person may have edited.
+    The one definition of the list's filter. The page and the CSV export
+    (wise_analytics_export) both use it, so a file can never hold different
+    rows from the screen. Unknown `kind`, `flags` or `days` values are ignored
+    rather than refused: they come from a URL a person may have edited.
 
-    `privacy_salt` switches privacy mode on for this query: `q` and `who` are
-    then matched against the masked rows, so a real name finds nothing and an
-    alias finds its contact.
+    `privacy_salt` switches privacy mode on: `q` and `who` are then matched
+    against the masked rows, so a real name finds nothing and an alias finds
+    its contact.
     """
-    privacy = privacy_salt is not None
-    params: dict[str, Any] = {"rep": reporting, "limit": limit, "offset": offset}
-    if privacy:
+    params: dict[str, Any] = {"rep": reporting}
+    if privacy_salt is not None:
         params["salt"] = privacy_salt
     where = ["true"]
 
@@ -359,10 +356,41 @@ def build_transactions_query(
         where.append(f"hay ILIKE %(q{i})s")
         params[f"q{i}"] = f"%{escape_like(term)}%"
 
-    clause = " AND ".join(f"({w})" for w in where)
+    return " AND ".join(f"({w})" for w in where), params
+
+
+# Signed for the list's net, in the row's own currency: money in adds, money
+# out takes away, a conversion is neither (the money stayed in the account).
+NET = "CASE kind WHEN 'in' THEN total WHEN 'out' THEN -total ELSE 0 END"
+
+
+def build_transactions_query(
+    *,
+    reporting: str,
+    q: str = "",
+    kind: str | None = None,
+    currency: str | None = None,
+    flags: str | None = None,
+    days: int = 90,
+    who: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    privacy_salt: str | None = None,
+) -> tuple[str, str, dict[str, Any]]:
+    """(totals_sql, rows_sql, params) for one page of the transaction list.
+
+    totals_sql returns one row: how many movements match, their net and fees
+    in the reporting currency, and how many could not be converted.
+    """
+    privacy = privacy_salt is not None
+    clause, params = filter_clause(
+        reporting=reporting, q=q, kind=kind, currency=currency, flags=flags,
+        days=days, who=who, privacy_salt=privacy_salt,
+    )
+    params = {**params, "limit": limit, "offset": offset}
     totals_sql = _with(privacy) + f"""
     SELECT count(*)                                                       AS total,
-           coalesce(sum(CASE kind WHEN 'in' THEN total WHEN 'out' THEN -total ELSE 0 END * rep_rate), 0) AS net,
+           coalesce(sum({NET} * rep_rate), 0)                             AS net,
            coalesce(sum(fee * rep_rate), 0)                               AS fees,
            count(*) FILTER (WHERE rep_rate IS NULL)                       AS unconverted
       FROM mv
