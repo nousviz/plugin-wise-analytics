@@ -28,6 +28,7 @@ var WARN = "hsl(38 80% 48%)";
 var SOFT = "hsl(var(--primary) / 0.14)";
 var FILL = "hsl(var(--muted-foreground) / 0.12)";
 var PAGE = 50;
+var PERIOD_LABEL = { 30: "last 30 days", 90: "last 90 days", 365: "last 12 months", 0: "all time" };
 var KIND_LABEL = { in: "Received", out: "Sent", fx: "Converted" };
 var KIND_COLOR = { in: POSITIVE, out: NEGATIVE, fx: T.primary };
 var FLAG_LABEL = {
@@ -123,7 +124,7 @@ function Flow({ flow, currency }) {
   ] });
 }
 var CSS = `
-.wh { display: grid; gap: 14px; color: ${T.foreground}; font-size: 14px; }
+.wh { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; color: ${T.foreground}; font-size: 14px; }
 .wh * { box-sizing: border-box; }
 .wh-num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
 .wh-muted { color: ${T.muted}; }
@@ -161,6 +162,13 @@ var CSS = `
 .wh-chip[aria-pressed="true"] { border-color: ${T.primary}; }
 .wh button:focus-visible, .wh input:focus-visible, .wh tr:focus-visible, .wh a:focus-visible { outline: 2px solid ${T.primary}; outline-offset: 2px; }
 .wh-scroll { overflow-x: auto; margin-top: 10px; }
+.wh-headtools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.wh-menu { margin-top: 10px; border: 1px solid ${T.border}; border-radius: 8px; overflow: hidden; }
+.wh-menu button { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; width: 100%; text-align: left; font: inherit; font-size: 13px; padding: 8px 12px; border: 0; border-top: 1px solid ${T.border}; background: none; color: ${T.foreground}; cursor: pointer; }
+.wh-menu button:first-child { border-top: 0; }
+.wh-menu button:hover:not(:disabled) { background: ${FILL}; }
+.wh-menu button:disabled { opacity: 0.6; cursor: default; }
+.wh-menu-note { padding: 8px 12px; border-top: 1px solid ${T.border}; }
 .wh table { width: 100%; border-collapse: collapse; min-width: 760px; }
 .wh th { text-align: left; font-size: 12px; font-weight: 500; color: ${T.muted}; padding: 8px 10px; border-bottom: 1px solid ${T.border}; white-space: nowrap; }
 .wh td { padding: 10px; border-bottom: 1px solid ${T.border}; vertical-align: top; }
@@ -196,6 +204,9 @@ function WiseHome(props) {
   const [flags, setFlags] = useState([]);
   const [selected, setSelected] = useState(null);
   const [history, setHistory] = useState(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState(null);
+  const [exportNote, setExportNote] = useState(null);
   const listRef = useRef(null);
   const seq = useRef(0);
   const [epoch, setEpoch] = useState(0);
@@ -244,6 +255,39 @@ function WiseHome(props) {
   useEffect(() => {
     load(0);
   }, [load]);
+  const download = useCallback(async (what) => {
+    const p = new URLSearchParams({ what, days: String(days) });
+    if (currency) p.set("currency", currency);
+    if (what === "transactions") {
+      if (q) p.set("q", q);
+      if (kind !== "all") p.set("kind", kind);
+      if (flags.length) p.set("flags", flags.join(","));
+    }
+    setExporting(what);
+    setExportNote(null);
+    try {
+      const r = await window.NousViz.widgets.apiFetch(`${base}/export?${p.toString()}`);
+      if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail ?? `HTTP ${r.status}`);
+      const blob = await r.blob();
+      const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") ?? "")?.[1] ?? `wise-${what}.csv`;
+      const rows = Number(r.headers.get("X-Export-Rows"));
+      const cut = r.headers.get("X-Export-Cut-Short") === "1";
+      const url = URL.createObjectURL(blob);
+      const a2 = document.createElement("a");
+      a2.href = url;
+      a2.download = name;
+      document.body.appendChild(a2);
+      a2.click();
+      a2.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1e4);
+      const count = Number.isFinite(rows) ? `${rows.toLocaleString()} ${rows === 1 ? "row" : "rows"}` : "file";
+      setExportNote(cut ? { ok: false, text: `Saved ${name}: the first ${count} only. Narrow the period to get the rest.` } : { ok: true, text: `Saved ${name} (${count}).` });
+    } catch (e) {
+      setExportNote({ ok: false, text: `Could not export: ${e instanceof Error ? e.message : "unknown error"}` });
+    } finally {
+      setExporting(null);
+    }
+  }, [base, q, kind, days, currency, flags]);
   const switchPrivacy = useCallback((on) => {
     setSwitching(true);
     setSwitchError(null);
@@ -485,7 +529,21 @@ function WiseHome(props) {
       /* @__PURE__ */ jsxs("section", { style: panelStyle, ref: listRef, children: [
         /* @__PURE__ */ jsxs("div", { className: "wh-head", children: [
           /* @__PURE__ */ jsx("h3", { className: "wh-h", children: "Transactions" }),
-          /* @__PURE__ */ jsx("div", { className: "wh-seg", role: "group", "aria-label": "Period", children: [[30, "30 days"], [90, "90 days"], [365, "12 months"], [0, "All"]].map(([v, label]) => /* @__PURE__ */ jsx("button", { type: "button", "aria-pressed": days === v, onClick: () => setDays(v), children: label }, v)) })
+          /* @__PURE__ */ jsxs("div", { className: "wh-headtools", children: [
+            /* @__PURE__ */ jsx("div", { className: "wh-seg", role: "group", "aria-label": "Period", children: [[30, "30 days"], [90, "90 days"], [365, "12 months"], [0, "All"]].map(([v, label]) => /* @__PURE__ */ jsx("button", { type: "button", "aria-pressed": days === v, onClick: () => setDays(v), children: label }, v)) }),
+            /* @__PURE__ */ jsx("button", { type: "button", className: "wh-chip", "aria-expanded": exportOpen, "aria-controls": "wh-export-menu", onClick: () => setExportOpen((o) => !o), children: "Export CSV" })
+          ] })
+        ] }),
+        exportOpen && /* @__PURE__ */ jsxs("div", { className: "wh-menu", id: "wh-export-menu", role: "group", "aria-label": "Export CSV", children: [
+          [
+            ["transactions", "These transactions", `${page ? page.total.toLocaleString() : "\u2026"}, exactly what the filters below show`],
+            ["lines", "Every balance line", `${PERIOD_LABEL[days] ?? "this period"}${currency ? `, ${currency}` : ""}: fees and both sides of each conversion, for reconciling`]
+          ].map(([what, label, hint]) => /* @__PURE__ */ jsxs("button", { type: "button", disabled: exporting !== null, onClick: () => download(what), children: [
+            /* @__PURE__ */ jsx("span", { children: exporting === what ? "Preparing\u2026" : label }),
+            /* @__PURE__ */ jsx("span", { className: "wh-muted wh-small", children: hint })
+          ] }, what)),
+          home.privacy && /* @__PURE__ */ jsx("div", { className: "wh-menu-note wh-small wh-muted", children: 'Privacy mode is on: a file holds the same aliases as this page, and "Hidden" for references and notes.' }),
+          exportNote && /* @__PURE__ */ jsx("div", { className: "wh-menu-note wh-small", role: "status", style: { color: exportNote.ok ? T.muted : WARN }, children: exportNote.text })
         ] }),
         /* @__PURE__ */ jsxs("div", { className: "wh-tools", children: [
           /* @__PURE__ */ jsx(
